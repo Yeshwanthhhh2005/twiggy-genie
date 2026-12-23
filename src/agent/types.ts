@@ -9,6 +9,7 @@ export type GenieEvent =
   | { type: 'tool_result'; id: string; name: string; ok: boolean; ms: number; summary: string; error?: { code: string; message: string } }
   | { type: 'guardrail'; rule: string; message: string }
   | { type: 'cart'; cart: any }
+  | { type: 'group'; group: any }
   | { type: 'preview'; preview: any }
   | { type: 'order'; order: any }
   | { type: 'done'; usage: Usage; tool_calls: number; latency_ms: number; agent: string }
@@ -39,6 +40,8 @@ export interface PendingPreview {
   high_value: boolean;
   first_yes: boolean;
   expires_at: string;
+  /** Set when this is a group-order preview (placed with place_group_order). */
+  group_id?: string;
 }
 
 export interface ThreadState {
@@ -79,6 +82,8 @@ export interface AgentContext {
   said: () => string;
   /** Cart at the start of the turn, for the model's context. */
   cartSummary: string;
+  /** The user's open group order, if any: cart tools then act on it. */
+  group?: { group_id: string; is_host: boolean; host_name: string; restaurant: string | null; members: number; total: number } | null;
 }
 
 export interface Agent {

@@ -166,6 +166,11 @@ describe('Genie code guardrails around the LLM', () => {
     expect(r.reply).toMatch(/isn't on any Twiggy menu/);
     expect(r.reply).toMatch(/Careful: Rava Upma/);
 
+    // Short bold spans don't shift the pairing, and "No **X**" is not an invented-dish claim.
+    fakeLlm([{ content: 'No **paneer biryani** in your city right now. You asked for **9**, but **3** are left.' }]);
+    const honest = await llmGenie.turn(user({ diet: 'veg', city: 'Pune' }).id, 'paneer biryani');
+    expect((honest.events as any[]).some((e) => e.type === 'guardrail' && e.rule === 'no_invented_dishes')).toBe(false);
+
     // A real, safe dish named in bold triggers nothing.
     fakeLlm([{ content: '**Dish**: **Mysore Masala Dosa**\n**Restaurant:** Chaat Hub 1\n**Spice Level**: 4' }]);
     const ok = await llmGenie.turn(user({ diet: 'veg', city: 'Bengaluru' }).id, 'dosa');
@@ -231,5 +236,68 @@ describe('groundSearchArgs', () => {
     expect(groundSearchArgs(b, ['order something spicy under 300 that arrives in 30 minutes'])).toEqual([]);
     const c: Record<string, unknown> = { max_price: 150 };
     expect(groundSearchArgs(c, ['a dessert please', 'actually keep it under 150'])).toEqual([]);
+  });
+});
+
+describe('Genie group orders (rules planner)', () => {
+  /** One Genie conversation per person, each with its own thread. */
+  function session(userId: string) {
+    let threadId: string | undefined;
+    return async (message: string) => {
+      const r = await genie.turn(userId, message, { threadId });
+      threadId = r.thread_id;
+      return r;
+    };
+  }
+
+  it('host starts, members join and add their own food, only the host places, after an explicit yes', async () => {
+    const host = user({ diet: 'veg', allergens: ['peanut'], city: 'Bengaluru', budget: 5000 });
+    const meat = user({ diet: 'nonveg', allergens: [], city: 'Bengaluru' });
+    const gf = user({ diet: 'veg', allergens: ['gluten'], city: 'Bengaluru' });
+    const H = session(host.id);
+    const A = session(meat.id);
+    const B = session(gf.id);
+
+    const start = await H('start a group order from Chaat Hub 1');
+    const code = /GRP-[2-9A-HJ-NP-Z]{6}/.exec(start.reply)?.[0];
+    expect(code).toBeTruthy();
+    expect(start.events.some((e: any) => e.type === 'tool_result' && e.name === 'create_group_order' && e.ok)).toBe(true);
+
+    expect((await A(`join ${code}`)).reply).toMatch(/You're in/);
+    expect((await B(`join ${code}`)).reply).toMatch(/You're in/);
+
+    // Each person's request goes into the group, checked against their own profile.
+    const a1 = await A('chettinad chicken');
+    expect(a1.events.some((e: any) => e.type === 'tool_result' && e.name === 'add_to_group_order' && e.ok)).toBe(true);
+    expect(a1.reply).toMatch(/Group order \*\*GRP-.*updated/);
+    const b1 = await B('rava upma');
+    expect(b1.events.some((e: any) => e.type === 'tool_result' && e.name === 'add_to_group_order' && e.ok)).toBe(false);
+    expect(b1.reply).toMatch(/gluten/i);
+    await B('idli sambar');
+    await H('masala dosa');
+
+    // A member cannot place it, and a member's "yes" places nothing.
+    expect((await A('place the group order')).reply).toMatch(/Only the host/);
+    expect(has(await A('yes'), 'order')).toBe(false);
+
+    // Host previews (with the split), then a member changes their item before the host says yes.
+    const pv = await H('place the group order');
+    expect(has(pv, 'preview')).toBe(true);
+    expect(pv.reply).toMatch(/Group order preview/);
+    await B('make it two');
+    const y1 = await H('yes');
+    expect(has(y1, 'order')).toBe(false);
+    expect(y1.reply).toMatch(/changed the group order after the preview/);
+    const y2 = await H('yes');
+    expect(has(y2, 'order')).toBe(true);
+    expect(y2.reply).toMatch(/Group order placed/);
+
+    // Everyone can see the order; one order, three people.
+    const placed = orders(host.id)[0];
+    expect(placed.group?.split).toHaveLength(3);
+    expect(orders(meat.id)[0].order_id).toBe(placed.order_id);
+    expect(orders(gf.id)[0].order_id).toBe(placed.order_id);
+    // Nothing was ordered on anyone's personal cart.
+    expect(services.cart.view(services.auth.getUser(meat.id)).items).toHaveLength(0);
   });
 });

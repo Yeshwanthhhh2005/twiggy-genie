@@ -69,7 +69,7 @@ const wrap =
 export function createApp(services: Services, opts: { genie?: Genie } = {}) {
   const app = express();
   const genie = opts.genie ?? new Genie(services);
-  const { auth, catalog, cart, orders } = services;
+  const { auth, catalog, cart, orders, groups } = services;
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -249,6 +249,34 @@ export function createApp(services: Services, opts: { genie?: Genie } = {}) {
   }));
 
   // Genie
+  // Group orders (same rules as the MCP tools: per-member safety checks, host-only preview/place).
+  const groupId = z.object({ group_id: z.string().min(3).max(20) });
+  api.get('/groups/current', requireUser, (req, res) => res.json({ group: groups.current(req.user!) }));
+  api.post('/groups', requireUser, wrap((req, res) => {
+    const b = z.object({ name: z.string().max(60).optional(), restaurant_id: z.string().optional(), max_total: z.number().positive().optional() }).parse(req.body ?? {});
+    res.status(201).json(groups.create(req.user!, b));
+  }));
+  api.post('/groups/join', requireUser, rateLimit('group-join', 30, 60_000, 'user'), wrap((req, res) => {
+    const b = z.object({ invite_code: z.string().min(3).max(20) }).parse(req.body ?? {});
+    res.json(groups.join(req.user!, b.invite_code));
+  }));
+  api.get('/groups/:id', requireUser, wrap((req, res) => res.json(groups.view(req.user!, groupId.parse({ group_id: req.params.id }).group_id))));
+  api.post('/groups/:id/items', requireUser, wrap((req, res) => {
+    const b = z.object({ dish_id: z.string(), quantity: z.number().int().min(1).max(20).optional() }).parse(req.body ?? {});
+    res.json(groups.addItem(req.user!, req.params.id, b.dish_id, b.quantity ?? 1));
+  }));
+  api.patch('/groups/:id/items/:dishId', requireUser, wrap((req, res) => {
+    const b = z.object({ quantity: z.number().int().min(0).max(20) }).parse(req.body ?? {});
+    res.json(groups.setItem(req.user!, req.params.id, req.params.dishId, b.quantity));
+  }));
+  api.post('/groups/:id/leave', requireUser, wrap((req, res) => res.json(groups.leave(req.user!, req.params.id))));
+  api.delete('/groups/:id', requireUser, wrap((req, res) => res.json(groups.cancel(req.user!, req.params.id))));
+  api.post('/groups/:id/preview', requireUser, wrap((req, res) => res.json(groups.preview(req.user!, req.params.id))));
+  api.post('/groups/:id/place', requireUser, wrap((req, res) => {
+    const b = z.object({ confirmation_id: z.string().optional(), user_reconfirmed: z.boolean().optional() }).parse(req.body ?? {});
+    res.status(201).json(groups.place(req.user!, req.params.id, b.confirmation_id, b.user_reconfirmed ?? false));
+  }));
+
   api.get('/genie/welcome', requireUser, (req, res) => res.json(genie.welcome(req.user!.id)));
   api.get('/genie/threads/:id', requireUser, (req, res) => {
     const t = genie.loadThread(req.user!.id, req.params.id);

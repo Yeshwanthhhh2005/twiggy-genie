@@ -13,8 +13,23 @@ export interface ToolOutcome<T = any> {
  * Calls Twiggy MCP tools through a real MCP client session, streaming a readable trace
  * (tool_call / tool_result) to the UI and keeping counts for evals.
  */
+export interface GroupMode {
+  group_id: string;
+  is_host: boolean;
+  restaurant_id: string | null;
+}
+
 export class ToolRunner {
   readonly calls: Array<{ name: string; args: Record<string, unknown>; ok: boolean; ms: number }> = [];
+  /** Latest outcome per tool name (the orchestrator reads previews from here). */
+  readonly last = new Map<string, ToolOutcome>();
+  /**
+   * When the user is in an open group order, personal-cart tools are routed to the group tools,
+   * so both planners work unchanged. The trace shows the real (group) tool names.
+   * preview_order never creates a group confirmation implicitly: the host previews only when they
+   * explicitly ask to place the group order.
+   */
+  groupMode: GroupMode | null = null;
   private seq = 0;
 
   constructor(
@@ -27,6 +42,56 @@ export class ToolRunner {
   }
 
   async call<T = any>(name: string, args: Record<string, unknown> = {}): Promise<ToolOutcome<T>> {
+    const g = this.groupMode;
+    if (g) {
+      const gid = { group_id: g.group_id };
+      switch (name) {
+        case 'search_restaurants':
+          if (g.restaurant_id && !args.restaurant_id) args = { ...args, restaurant_id: g.restaurant_id };
+          break;
+        case 'add_to_cart': {
+          const out = await this.call('add_to_group_order', { ...gid, dish_id: args.dish_id, quantity: args.quantity ?? 1 });
+          if (out.ok) g.restaurant_id = out.data.restaurant?.restaurant_id ?? g.restaurant_id;
+          return this.asCart(out) as ToolOutcome<T>;
+        }
+        case 'update_cart_item':
+          return this.asCart(await this.call('update_group_item', { ...gid, dish_id: args.dish_id, quantity: args.quantity })) as ToolOutcome<T>;
+        case 'view_cart':
+        case 'preview_order':
+          return this.asCart(await this.call('view_group_order', gid)) as ToolOutcome<T>;
+        case 'clear_cart': {
+          let view = await this.call('view_group_order', gid);
+          const mine = view.ok ? (view.data.members.find((m: any) => m.is_you)?.items ?? []) : [];
+          for (const i of mine) view = await this.call('update_group_item', { ...gid, dish_id: i.dish_id, quantity: 0 });
+          return this.asCart(view) as ToolOutcome<T>;
+        }
+      }
+    }
+    return this.raw<T>(name, args);
+  }
+
+  /** A group view presented as this member's cart (their own items), with the full group attached. */
+  private asCart(out: ToolOutcome): ToolOutcome {
+    if (!out.ok) return out;
+    const gview = out.data;
+    const me = gview.members.find((m: any) => m.is_you);
+    const items = (me?.items ?? []).map((i: any) => ({ ...i, allowed_for_you: true }));
+    return {
+      ...out,
+      data: {
+        restaurant: gview.restaurant ? { ...gview.restaurant, delivers_to_you: gview.restaurant.delivers_to_host } : null,
+        items,
+        item_count: items.reduce((n: number, i: any) => n + i.quantity, 0),
+        subtotal: me?.subtotal ?? 0,
+        total: me?.subtotal ?? 0,
+        eta_minutes: gview.eta_minutes,
+        warnings: gview.warnings,
+        group: gview,
+      },
+    };
+  }
+
+  private async raw<T = any>(name: string, args: Record<string, unknown>): Promise<ToolOutcome<T>> {
     const id = `t${++this.seq}`;
     this.emit({ type: 'tool_call', id, name, args });
     const t0 = performance.now();
@@ -59,9 +124,11 @@ export class ToolRunner {
       summary: summarize(name, outcome),
       ...(outcome.error ? { error: { code: outcome.error.code, message: outcome.error.message } } : {}),
     });
+    this.last.set(name, outcome);
     if (outcome.ok && outcome.data && ['add_to_cart', 'update_cart_item', 'view_cart', 'clear_cart'].includes(name)) {
       this.emit({ type: 'cart', cart: outcome.data });
     }
+    if (outcome.ok && (outcome.data as any)?.invite_code) this.emit({ type: 'group', group: outcome.data });
     return outcome;
   }
 }
@@ -106,6 +173,19 @@ export function summarize(name: string, o: ToolOutcome): string {
       return `${d.user?.name}, ${d.user?.city}${d.usual ? ` · usual: ${d.usual.restaurant_name}` : ''}`;
     case 'list_orders':
       return `${d.orders?.length ?? 0} order(s)`;
+    case 'create_group_order':
+    case 'join_group_order':
+    case 'view_group_order':
+    case 'add_to_group_order':
+    case 'update_group_item':
+    case 'cancel_group_order':
+      return `group ${d.group_id} (${d.status}): ${d.members?.length ?? 0} people, ${d.item_count} item(s), ${rupees(d.total ?? 0)}${d.restaurant ? ` from ${d.restaurant.name}` : ''}`;
+    case 'leave_group_order':
+      return `left ${d.group_id}`;
+    case 'preview_group_order':
+      return `group preview ${rupees(d.total)} for ${d.members?.length ?? 0} people, confirmation ${String(d.confirmation_id).slice(0, 10)}…${d.requires_reconfirmation ? ' (needs reconfirmation)' : ''}`;
+    case 'place_group_order':
+      return `group order ${d.order_id} placed (${rupees(d.total)})`;
     default:
       return 'ok';
   }

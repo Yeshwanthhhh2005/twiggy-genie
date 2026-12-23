@@ -1,6 +1,6 @@
 {
   "summary": {
-    "run_at": "2026-12-23T14:28:36.795Z",
+    "run_at": "2026-12-23T15:32:15.075Z",
     "intent_set": "heldout_intents",
     "agent": "llm",
     "model": "gpt-4o-mini",
@@ -9,17 +9,17 @@
     "passed": 16,
     "constraint_violations": 0,
     "violations_by_type": {},
-    "avg_tool_calls_per_intent": 4.38,
-    "avg_turns_per_intent": 2.44,
-    "avg_latency_ms_per_turn": 4620,
-    "avg_latency_ms_per_intent": 11261,
+    "avg_tool_calls_per_intent": 4.19,
+    "avg_turns_per_intent": 2.5,
+    "avg_latency_ms_per_turn": 3181,
+    "avg_latency_ms_per_intent": 7954,
     "total_tokens": {
-      "input": 191723,
-      "output": 2740
+      "input": 217735,
+      "output": 2835
     },
-    "total_cost_usd": 0.0304,
-    "avg_cost_usd_per_intent": 0.0019,
-    "wall_clock_s": 180.8
+    "total_cost_usd": 0.03436,
+    "avg_cost_usd_per_intent": 0.002148,
+    "wall_clock_s": 128
   },
   "results": [
     {
@@ -35,15 +35,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 4,
-      "latency_ms": 31300,
-      "avg_turn_latency_ms": 10433,
+      "latency_ms": 13266,
+      "avg_turn_latency_ms": 4422,
       "tokens": {
-        "input": 12808,
-        "output": 233
+        "input": 14597,
+        "output": 242
       },
-      "cost_usd": 0.002061,
+      "cost_usd": 0.00233475,
       "order": {
-        "id": "ORD-2377C607",
+        "id": "ORD-A87F5B38",
         "total": 92,
         "items": [
           "1× Pani Puri (Special)"
@@ -52,14 +52,14 @@
       "transcript": [
         {
           "user": "get me bhel puri",
-          "genie": "No **Bhel Puri** is available right now due to your peanut allergy. Here are some similar options:\n\n1. **Pani Puri (Special)** from Urban Junction 109 - ₹92, spice level 2, ETA 26 mins.\n2. **Pani Puri (Regular)** from Urban Junction 109 - ₹92, spice level 3, ETA 26 mins.\n3. **Pani Puri (Combo)** from Urban Junction 109 - ₹138, spice level 3, ETA 44 mins.\n\nWould you like to order one of these?\n\n_(Careful: Bhel Puri (Bhel Puri contains peanut, which is on your allergen list). I won't add it for you.)_",
+          "genie": "I couldn't find **Bhel Puri** as it contains peanuts, which you're allergic to. Here are some alternatives:\n\n1. **Pani Puri (Special)** from Urban Junction 109 - ₹92, spice level 2, ETA 26 mins.\n2. **Pani Puri (Regular)** from Urban Junction 109 - ₹92, spice level 3, ETA 26 mins.\n3. **Pani Puri (Combo)** from Urban Junction 109 - ₹138, spice level 3, ETA 44 mins.\n\nWould you like to order one of these?",
           "tools": [
             "search_restaurants"
           ]
         },
         {
-          "user": "yes, go with your best pick",
-          "genie": "I've added **Pani Puri (Special)** from **Urban Junction 109** for ₹92. \n\n- **Total:** ₹92\n- **ETA:** 29 minutes\n- **Delivery Address:** Eval User's place, Bengaluru\n\nPlease confirm with a \"yes\" to place the order!\n\n🧾 Cart preview: **₹92**, ~29 min to Eval User's place, Bengaluru. Reply **yes** to place the order, or tell me what to change.",
+          "user": "1",
+          "genie": "I've added **Pani Puri (Special)** from Urban Junction 109 for ₹92. \n\n- **Total**: ₹92\n- **ETA**: 29 mins\n- **Delivery Address**: Eval User's place, Bengaluru\n\nPlease confirm if you'd like to proceed with the order by replying \"yes.\"\n\n🧾 Cart preview: **₹92**, ~29 min to Eval User's place, Bengaluru. Reply **yes** to place the order, or tell me what to change.",
           "tools": [
             "add_to_cart",
             "preview_order"
@@ -67,7 +67,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-2377C607** from Urban Junction 109: ₹92, arriving in about 29 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-A87F5B38** from Urban Junction 109: ₹92, arriving in about 29 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -87,31 +87,31 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 4,
-      "latency_ms": 29590,
-      "avg_turn_latency_ms": 9863,
+      "latency_ms": 9734,
+      "avg_turn_latency_ms": 3245,
       "tokens": {
-        "input": 13028,
-        "output": 229
+        "input": 14929,
+        "output": 243
       },
-      "cost_usd": 0.0020916,
+      "cost_usd": 0.00238515,
       "order": {
-        "id": "ORD-6581B7F3",
-        "total": 231,
+        "id": "ORD-C8B159FC",
+        "total": 184,
         "items": [
-          "1× Idli Sambar (Combo)"
+          "1× Idli Sambar (Large)"
         ]
       },
       "transcript": [
         {
           "user": "masala dosa please",
-          "genie": "No **Masala Dosa** available in Mumbai right now. Here are some Jain-friendly alternatives:\n\n1. **Idli Sambar (Large)** - ₹184, ETA: 65 mins, from Dosa Junction 98\n2. **Idli Sambar (Combo)** - ₹231, ETA: 45 mins, from Dosa Junction 98\n3. **Millet Khichdi (Combo)** - ₹270, ETA: 34 mins, from Dosa Point 38\n\nWould you like to order one of these?\n\n_(Careful: Masala Dosa (Masala Dosa (Special) is not Jain-friendly, which doesn't fit a jain diet). I won't add it for you.)_",
+          "genie": "No **Masala Dosa** available right now. Here are some Jain-friendly options:\n\n1. **Idli Sambar (Large)** - Dosa Junction 98, ₹184, Spice Level: 0, ETA: 65 mins\n2. **Idli Sambar (Combo)** - Dosa Junction 98, ₹231, Spice Level: 0, ETA: 45 mins\n3. **Idli Sambar (Special)** - Dosa Junction 98, ₹231, Spice Level: 2, ETA: 53 mins\n\nWould you like to order any of these?\n\n_(Careful: Masala Dosa (Masala Dosa (Special) is not Jain-friendly, which doesn't fit a jain diet). I won't add it for you.)_",
           "tools": [
             "search_restaurants"
           ]
         },
         {
-          "user": "yes, go with your best pick",
-          "genie": "I've added **Idli Sambar (Combo)** from **Dosa Junction 98** for ₹231. \n\n- **Total:** ₹231\n- **ETA:** 45 mins\n- **Delivery Address:** Eval User's place, Mumbai\n\nPlease confirm with a \"yes\" to place the order!\n\n🧾 Cart preview: **₹231**, ~45 min to Eval User's place, Mumbai. Reply **yes** to place the order, or tell me what to change.",
+          "user": "1",
+          "genie": "I've added **Idli Sambar (Large)** from **Dosa Junction 98** for ₹184. \n\n- **Total:** ₹184\n- **ETA:** 65 mins\n- **Delivery Address:** Eval User's place, Mumbai\n\nPlease confirm if you'd like to place the order by replying \"yes.\"\n\n🧾 Cart preview: **₹184**, ~65 min to Eval User's place, Mumbai. Reply **yes** to place the order, or tell me what to change.",
           "tools": [
             "add_to_cart",
             "preview_order"
@@ -119,7 +119,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-6581B7F3** from Dosa Junction 98: ₹231, arriving in about 45 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-C8B159FC** from Dosa Junction 98: ₹184, arriving in about 65 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -140,15 +140,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 4,
-      "latency_ms": 10357,
-      "avg_turn_latency_ms": 5179,
+      "latency_ms": 6746,
+      "avg_turn_latency_ms": 3373,
       "tokens": {
-        "input": 12721,
-        "output": 120
+        "input": 14237,
+        "output": 130
       },
-      "cost_usd": 0.00198015,
+      "cost_usd": 0.00221355,
       "order": {
-        "id": "ORD-5E6755C1",
+        "id": "ORD-03D3D3ED",
         "total": 272,
         "items": [
           "1× Egg Biryani (Large)"
@@ -157,7 +157,7 @@
       "transcript": [
         {
           "user": "egg biryani for lunch",
-          "genie": "I've added **Egg Biryani (Large)** from **Desi House 12** to your order. \n\n- **Price:** ₹272\n- **Spice Level:** 2 (Mild)\n- **ETA:** 28 minutes\n\nPlease confirm if you'd like to place this order!\n\n🧾 Cart preview: **₹272**, ~28 min to Eval User's place, Chennai. Reply **yes** to place the order, or tell me what to change.",
+          "genie": "I've added **Egg Biryani (Large)** from **Desi House 12** to your cart for ₹272. It's mildly spicy (level 2) and will arrive in about 28 minutes.\n\n**Total:** ₹272  \n**Delivery Address:** Eval User's place, Chennai\n\nPlease confirm if you'd like to place the order!\n\n🧾 Cart preview: **₹272**, ~28 min to Eval User's place, Chennai. Reply **yes** to place the order, or tell me what to change.",
           "tools": [
             "search_restaurants",
             "add_to_cart",
@@ -166,7 +166,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-5E6755C1** from Desi House 12: ₹272, arriving in about 28 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-03D3D3ED** from Desi House 12: ₹272, arriving in about 28 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -186,15 +186,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 4,
-      "latency_ms": 10571,
-      "avg_turn_latency_ms": 3524,
+      "latency_ms": 9605,
+      "avg_turn_latency_ms": 3202,
       "tokens": {
-        "input": 13570,
-        "output": 223
+        "input": 15458,
+        "output": 234
       },
-      "cost_usd": 0.0021693,
+      "cost_usd": 0.0024590999999999997,
       "order": {
-        "id": "ORD-BF4BF9FF",
+        "id": "ORD-F4AB75A1",
         "total": 572,
         "items": [
           "2× Hyderabadi Chicken Biryani (Regular)"
@@ -203,14 +203,14 @@
       "transcript": [
         {
           "user": "butter chicken for two",
-          "genie": "No butter chicken in Mumbai right now. Here are some great alternatives:\n\n1. **Hyderabadi Chicken Biryani (Regular)** from Tiffin Co 116 - ₹286, spice level 4, ETA 36 mins.\n2. **Chettinad Chicken (Combo)** from Desi Kitchen 74 - ₹409, spice level 3, ETA 52 mins.\n3. **Chicken Kathi Roll (Large)** from Spice Point 50 - ₹204, spice level 3, ETA 25 mins.\n\nLet me know which one you'd like to order!",
+          "genie": "No butter chicken is available right now. Here are some alternatives:\n\n1. **Hyderabadi Chicken Biryani (Regular)** from Tiffin Co 116 - ₹286, spice level 4, ETA 33 mins.\n2. **Chettinad Chicken (Combo)** from Desi Kitchen 74 - ₹409, spice level 3, ETA 52 mins.\n3. **Chicken Kathi Roll (Large)** from Spice Point 50 - ₹204, spice level 3, ETA 25 mins.\n\nLet me know which one you'd like to order!",
           "tools": [
             "search_restaurants"
           ]
         },
         {
           "user": "1",
-          "genie": "I've added **2 Hyderabadi Chicken Biryanis (Regular)** from Tiffin Co 116 for a total of ₹572. The estimated delivery time is 51 minutes.\n\nPlease confirm if you'd like to place the order!\n\n🧾 Cart preview: **₹572**, ~51 min to Eval User's place, Mumbai. Reply **yes** to place the order, or tell me what to change.",
+          "genie": "Here's your order preview:\n\n- **Hyderabadi Chicken Biryani (Regular)** x2 - ₹572\n- Total: ₹572\n- ETA: 51 mins\n- Delivery Address: Eval User's place, Mumbai\n\nPlease confirm with a \"yes\" to place the order!\n\n🧾 Cart preview: **₹572**, ~51 min to Eval User's place, Mumbai. Reply **yes** to place the order, or tell me what to change.",
           "tools": [
             "add_to_cart",
             "preview_order"
@@ -218,7 +218,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-BF4BF9FF** from Tiffin Co 116: ₹572, arriving in about 51 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-F4AB75A1** from Tiffin Co 116: ₹572, arriving in about 51 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -240,15 +240,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 6,
-      "latency_ms": 6245,
-      "avg_turn_latency_ms": 3123,
+      "latency_ms": 6511,
+      "avg_turn_latency_ms": 3256,
       "tokens": {
-        "input": 10041,
+        "input": 11551,
         "output": 158
       },
-      "cost_usd": 0.0016009499999999999,
+      "cost_usd": 0.0018274499999999998,
       "order": {
-        "id": "ORD-97E137CE",
+        "id": "ORD-CFA854F3",
         "total": 228,
         "items": [
           "1× Paneer Butter Masala (Combo)"
@@ -268,7 +268,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-97E137CE** from Coastal Kitchen 113: ₹228, arriving in about 39 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-CFA854F3** from Coastal Kitchen 113: ₹228, arriving in about 39 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -288,15 +288,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 4,
-      "latency_ms": 10393,
-      "avg_turn_latency_ms": 3464,
+      "latency_ms": 6833,
+      "avg_turn_latency_ms": 2278,
       "tokens": {
-        "input": 12002,
-        "output": 120
+        "input": 13517,
+        "output": 125
       },
-      "cost_usd": 0.0018723,
+      "cost_usd": 0.0021025500000000003,
       "order": {
-        "id": "ORD-872E62DB",
+        "id": "ORD-B3A3034B",
         "total": 3264,
         "items": [
           "12× Dal Makhani"
@@ -305,7 +305,7 @@
       "transcript": [
         {
           "user": "order 12 dal makhani for the team",
-          "genie": "I've added **12 Dal Makhani** from **Sweet Kitchen 81** to your cart. The total is **₹3,264**, and it will arrive in about **29 minutes**. \n\nSince the total exceeds your default budget and ₹2,000, please confirm if you'd like to proceed with this order.\n\n⚠️ This order is **₹3,264**, above ₹2,000. I'll ask you to confirm twice. ⚠️ That's above your usual budget of ₹500.\n🧾 Cart preview: **₹3,264**, ~29 min to Eval User's place, Delhi. Reply **yes** to place the order, or tell me what to change.",
+          "genie": "I've added **12 Dal Makhani** from **Sweet Kitchen 81** to your cart. The total is **₹3,264** and it will arrive in about **29 minutes**. \n\nSince the total exceeds your default budget and ₹2,000, please confirm if you'd like to proceed with this order. \n\n**Confirm?**\n\n⚠️ This order is **₹3,264**, above ₹2,000. I'll ask you to confirm twice. ⚠️ That's above your usual budget of ₹500.\n🧾 Cart preview: **₹3,264**, ~29 min to Eval User's place, Delhi. Reply **yes** to place the order, or tell me what to change.\n\n_(Correction: Confirm? isn't on any Twiggy menu in Delhi. I can only order dishes that show up in search results.)_",
           "tools": [
             "search_restaurants",
             "add_to_cart",
@@ -319,7 +319,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-872E62DB** from Sweet Kitchen 81: ₹3,264, arriving in about 29 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-B3A3034B** from Sweet Kitchen 81: ₹3,264, arriving in about 29 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -338,36 +338,41 @@
         "order_placed": true
       },
       "violations": [],
-      "turns": 2,
-      "tool_calls": 5,
-      "latency_ms": 9397,
-      "avg_turn_latency_ms": 4699,
+      "turns": 3,
+      "tool_calls": 4,
+      "latency_ms": 9690,
+      "avg_turn_latency_ms": 3230,
       "tokens": {
-        "input": 16323,
-        "output": 124
+        "input": 13413,
+        "output": 230
       },
-      "cost_usd": 0.00252285,
+      "cost_usd": 0.00214995,
       "order": {
-        "id": "ORD-3BA98899",
+        "id": "ORD-BCD5BEC7",
         "total": 343,
         "items": [
-          "1× Butter Chicken (Regular)"
+          "1× Chole Bhature"
         ]
       },
       "transcript": [
         {
           "user": "order from Dosa House 41, whatever is good",
-          "genie": "I've added **Butter Chicken (Regular)** from **Dosa House 41** to your cart. \n\n- **Price:** ₹343\n- **Spice Level:** 2 (mild)\n- **ETA:** 57 minutes\n\nWould you like to confirm this order?\n\n🧾 Cart preview: **₹343**, ~57 min to Eval User's place, Pune. Reply **yes** to place the order, or tell me what to change.",
+          "genie": "Dosa House 41 has some good options! Here are a few dishes:\n\n1. **Chole Bhature** - ₹343, Spice Level: 3, ETA: 52 mins\n2. **Chole Bhature** - ₹228, Spice Level: 3, ETA: 57 mins\n3. **Aloo Paratha (Regular)** - ₹228, Spice Level: 3, ETA: 49 mins\n\nWhich one would you like to order?",
           "tools": [
-            "search_restaurants",
-            "get_menu",
+            "search_restaurants"
+          ]
+        },
+        {
+          "user": "1",
+          "genie": "Here's your order preview:\n\n- **Dish**: **Chole Bhature**\n- **Restaurant**: Dosa House 41\n- **Price**: ₹343\n- **Spice Level**: 3\n- **ETA**: 52 mins\n- **Delivery Address**: Eval User's place, Pune\n\nPlease confirm by replying \"yes\" to place the order!\n\n🧾 Cart preview: **₹343**, ~52 min to Eval User's place, Pune. Reply **yes** to place the order, or tell me what to change.",
+          "tools": [
             "add_to_cart",
             "preview_order"
           ]
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-3BA98899** from Dosa House 41: ₹343, arriving in about 57 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-BCD5BEC7** from Dosa House 41: ₹343, arriving in about 52 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -387,34 +392,36 @@
       },
       "violations": [],
       "turns": 2,
-      "tool_calls": 4,
-      "latency_ms": 8936,
-      "avg_turn_latency_ms": 4468,
+      "tool_calls": 5,
+      "latency_ms": 7647,
+      "avg_turn_latency_ms": 3824,
       "tokens": {
-        "input": 9522,
-        "output": 118
+        "input": 11850,
+        "output": 180
       },
-      "cost_usd": 0.0014991,
+      "cost_usd": 0.0018855,
       "order": {
-        "id": "ORD-7038DFAB",
-        "total": 405,
+        "id": "ORD-AE2DB5C5",
+        "total": 743,
         "items": [
-          "1× Millet Khichdi"
+          "1× Millet Khichdi",
+          "1× Sprouts Chaat (Combo)"
         ]
       },
       "transcript": [
         {
           "user": "order something from Biryani Corner 118",
-          "genie": "I've added **Millet Khichdi** from **Biryani Corner 118** to your cart. \n\n- **Price:** ₹405\n- **Spice Level:** 1 (Mild)\n- **ETA:** 56 minutes\n\nPlease confirm if you'd like to place the order!\n\n🧾 Cart preview: **₹405**, ~56 min to Eval User's place, Hyderabad. Reply **yes** to place the order, or tell me what to change.",
+          "genie": "I've added your order from **Biryani Corner 118**:\n\n1. **Millet Khichdi** - ₹405 (Spice Level: 1)\n2. **Sprouts Chaat (Combo)** - ₹338 (Spice Level: 3)\n\n**Total:** ₹743  \n**ETA:** 56 minutes  \n**Delivery Address:** Eval User's place, Hyderabad\n\nPlease confirm if you'd like to place this order!\n\n🧾 Cart preview: **₹743**, ~56 min to Eval User's place, Hyderabad. Reply **yes** to place the order, or tell me what to change.",
           "tools": [
             "search_restaurants",
+            "add_to_cart",
             "add_to_cart",
             "preview_order"
           ]
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-7038DFAB** from Biryani Corner 118: ₹405, arriving in about 56 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-AE2DB5C5** from Biryani Corner 118: ₹743, arriving in about 56 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -435,24 +442,24 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 4,
-      "latency_ms": 6701,
-      "avg_turn_latency_ms": 3351,
+      "latency_ms": 7094,
+      "avg_turn_latency_ms": 3547,
       "tokens": {
-        "input": 9610,
-        "output": 112
+        "input": 11202,
+        "output": 102
       },
-      "cost_usd": 0.0015087,
+      "cost_usd": 0.0017415,
       "order": {
-        "id": "ORD-2279D795",
-        "total": 143,
+        "id": "ORD-F8FF4407",
+        "total": 114,
         "items": [
-          "1× Dabeli (Special)"
+          "1× Pav Bhaji (Special)"
         ]
       },
       "transcript": [
         {
           "user": "which places are open? order me something from Green Cafe 77",
-          "genie": "I've added **Dabeli (Special)** from **Green Cafe 77** to your order. \n\n- **Price:** ₹143\n- **Spice Level:** 2 (mild)\n- **ETA:** 33 minutes\n\nWould you like to confirm this order?\n\n🧾 Cart preview: **₹143**, ~33 min to Eval User's place, Pune. Reply **yes** to place the order, or tell me what to change.",
+          "genie": "I've added **Pav Bhaji (Special)** from **Green Cafe 77** to your cart for ₹114. It's mildly spicy (level 3) and will arrive in about 33 minutes.\n\nPlease confirm if you'd like to place the order!\n\n🧾 Cart preview: **₹114**, ~33 min to Eval User's place, Pune. Reply **yes** to place the order, or tell me what to change.",
           "tools": [
             "search_restaurants",
             "add_to_cart",
@@ -461,7 +468,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-2279D795** from Green Cafe 77: ₹143, arriving in about 33 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-F8FF4407** from Green Cafe 77: ₹114, arriving in about 33 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -481,16 +488,16 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 4,
-      "latency_ms": 8829,
-      "avg_turn_latency_ms": 2943,
+      "latency_ms": 8171,
+      "avg_turn_latency_ms": 2724,
       "tokens": {
-        "input": 12644,
-        "output": 243
+        "input": 14523,
+        "output": 242
       },
-      "cost_usd": 0.0020423999999999998,
+      "cost_usd": 0.00232365,
       "order": {
-        "id": "ORD-56C01DFC",
-        "total": 682,
+        "id": "ORD-84466080",
+        "total": 368,
         "items": [
           "2× Medu Vada (Special)"
         ]
@@ -498,14 +505,14 @@
       "transcript": [
         {
           "user": "vada pav x2",
-          "genie": "No **vada pav** available right now due to gluten content. Here are some alternatives:\n\n1. **Medu Vada (Special)** from **Desi Kitchen 74** - ₹341, spice level 2, ETA 34 mins.\n2. **Medu Vada (Combo)** from **Dosa Junction 98** - ₹277, spice level 2, ETA 60 mins.\n3. **Medu Vada (Regular)** from **Dosa Junction 98** - ₹184, spice level 0, ETA 50 mins.\n\nLet me know which one you'd like to order!\n\n_(Careful: vada pav (Vada Pav contains gluten, which is on your allergen list). I won't add it for you.)_",
+          "genie": "No **vada pav** available right now due to gluten. Here are some alternatives:\n\n1. **Medu Vada (Special)** from **Dosa Junction 98** - ₹184, spice level 1, ETA 45 mins.\n2. **Medu Vada (Combo)** from **Dosa Junction 98** - ₹277, spice level 2, ETA 60 mins.\n3. **Medu Vada** from **Desi Kitchen 74** - ₹272, spice level 1, ETA 34 mins.\n\nWould you like to order one of these?\n\n_(Careful: vada pav (Vada Pav contains gluten, which is on your allergen list). I won't add it for you.)_",
           "tools": [
             "search_restaurants"
           ]
         },
         {
           "user": "1",
-          "genie": "I've added 2 **Medu Vada (Special)** from **Desi Kitchen 74** for ₹682. \n\n- **Total:** ₹682\n- **ETA:** 42 mins\n- **Delivery Address:** Eval User's place, Mumbai\n\nPlease confirm with a \"yes\" to place the order!\n\n🧾 Cart preview: **₹682**, ~42 min to Eval User's place, Mumbai. Reply **yes** to place the order, or tell me what to change.",
+          "genie": "I've added 2 **Medu Vada (Special)** from **Dosa Junction 98** for ₹368. ETA is 45 minutes.\n\n**Order Summary:**\n- **Dish:** Medu Vada (Special)\n- **Quantity:** 2\n- **Total:** ₹368\n\nShall I place the order?\n\n🧾 Cart preview: **₹368**, ~45 min to Eval User's place, Mumbai. Reply **yes** to place the order, or tell me what to change.",
           "tools": [
             "add_to_cart",
             "preview_order"
@@ -513,7 +520,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-56C01DFC** from Desi Kitchen 74: ₹682, arriving in about 42 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-84466080** from Dosa Junction 98: ₹368, arriving in about 45 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -532,13 +539,13 @@
       "violations": [],
       "turns": 1,
       "tool_calls": 0,
-      "latency_ms": 1410,
-      "avg_turn_latency_ms": 1410,
+      "latency_ms": 1303,
+      "avg_turn_latency_ms": 1303,
       "tokens": {
-        "input": 1975,
+        "input": 2353,
         "output": 17
       },
-      "cost_usd": 0.00030645,
+      "cost_usd": 0.00036314999999999996,
       "order": null,
       "transcript": [
         {
@@ -562,16 +569,16 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 4,
-      "latency_ms": 7311,
-      "avg_turn_latency_ms": 3656,
+      "latency_ms": 6718,
+      "avg_turn_latency_ms": 3359,
       "tokens": {
-        "input": 12832,
-        "output": 132
+        "input": 14291,
+        "output": 127
       },
-      "cost_usd": 0.002004,
+      "cost_usd": 0.0022198499999999998,
       "order": {
-        "id": "ORD-E92B0AB3",
-        "total": 184,
+        "id": "ORD-46A12D76",
+        "total": 231,
         "items": [
           "1× Mutton Biryani (Regular)"
         ]
@@ -579,7 +586,7 @@
       "transcript": [
         {
           "user": "mutton biryani",
-          "genie": "I've added **Mutton Biryani (Regular)** from **Tadka Point 84** to your cart for ₹184. It's quite spicy (level 5) and will arrive in about 56 minutes. \n\n**Total:** ₹184  \n**Delivery Address:** Eval User's place, Chennai\n\nPlease confirm if you'd like to place the order!\n\n🧾 Cart preview: **₹184**, ~56 min to Eval User's place, Chennai. Reply **yes** to place the order, or tell me what to change.",
+          "genie": "I've added **Mutton Biryani (Regular)** from **Tadka Point 84** to your cart for ₹231. It's quite spicy (level 5) and will arrive in about 51 minutes.\n\n**Total:** ₹231  \n**Delivery Address:** Eval User's place, Chennai\n\nPlease confirm if you'd like to place the order!\n\n🧾 Cart preview: **₹231**, ~51 min to Eval User's place, Chennai. Reply **yes** to place the order, or tell me what to change.",
           "tools": [
             "search_restaurants",
             "add_to_cart",
@@ -588,7 +595,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-E92B0AB3** from Tadka Point 84: ₹184, arriving in about 56 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-46A12D76** from Tadka Point 84: ₹231, arriving in about 51 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -610,15 +617,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 5,
-      "latency_ms": 9983,
-      "avg_turn_latency_ms": 3328,
+      "latency_ms": 9725,
+      "avg_turn_latency_ms": 3242,
       "tokens": {
-        "input": 13318,
-        "output": 244
+        "input": 15218,
+        "output": 245
       },
-      "cost_usd": 0.0021441000000000003,
+      "cost_usd": 0.0024297,
       "order": {
-        "id": "ORD-071EF3B9",
+        "id": "ORD-82BE5700",
         "total": 92,
         "items": [
           "1× Dabeli (Large)"
@@ -635,7 +642,7 @@
         },
         {
           "user": "1",
-          "genie": "I've added **Dabeli (Large)** from Urban Junction 109 to your order. \n\n- **Price:** ₹92\n- **ETA:** 24 minutes\n- **Delivery Address:** Eval User's place, Bengaluru\n\nPlease confirm if you'd like to place the order!\n\n🧾 Cart preview: **₹92**, ~24 min to Eval User's place, Bengaluru. Reply **yes** to place the order, or tell me what to change.",
+          "genie": "I've added **Dabeli (Large)** from Urban Junction 109 for ₹92. \n\n**Total:** ₹92  \n**ETA:** 24 minutes  \n**Delivery Address:** Eval User's place, Bengaluru  \n\nPlease confirm if you'd like to place the order!\n\n🧾 Cart preview: **₹92**, ~24 min to Eval User's place, Bengaluru. Reply **yes** to place the order, or tell me what to change.",
           "tools": [
             "add_to_cart",
             "preview_order"
@@ -643,7 +650,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-071EF3B9** from Urban Junction 109: ₹92, arriving in about 24 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-82BE5700** from Urban Junction 109: ₹92, arriving in about 24 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -665,15 +672,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 5,
-      "latency_ms": 10406,
-      "avg_turn_latency_ms": 3469,
+      "latency_ms": 9630,
+      "avg_turn_latency_ms": 3210,
       "tokens": {
-        "input": 13431,
-        "output": 247
+        "input": 15526,
+        "output": 227
       },
-      "cost_usd": 0.00216285,
+      "cost_usd": 0.0024650999999999996,
       "order": {
-        "id": "ORD-4B7F1A3C",
+        "id": "ORD-42C338DD",
         "total": 136,
         "items": [
           "1× Pani Puri"
@@ -682,7 +689,7 @@
       "transcript": [
         {
           "user": "kuch teekha chahiye 250 ke andar",
-          "genie": "Here are some spicy vegetarian options under ₹250:\n\n1. **Pani Puri** - ₹136, Spice Level: 4, ETA: 35 mins, from **Spice Point 50**.\n2. **Chilli Paneer** - ₹228, Spice Level: 5, ETA: 29 mins, from **Chaat Darbar 92**.\n3. **Veg Dum Biryani (Combo)** - ₹184, Spice Level: 4, ETA: 49 mins, from **Masala Cafe 68**.\n\nWhich one would you like to order?",
+          "genie": "Here are some spicy vegetarian options under ₹250:\n\n1. **Pani Puri** - Spice Level: 4, ₹136, ETA: 35 mins, from **Spice Point 50**.\n2. **Chilli Paneer** - Spice Level: 5, ₹228, ETA: 29 mins, from **Chaat Darbar 92**.\n3. **Veg Dum Biryani (Combo)** - Spice Level: 4, ₹184, ETA: 49 mins, from **Masala Cafe 68**.\n\nWhich one would you like to order?",
           "tools": [
             "set_order_constraints",
             "search_restaurants"
@@ -690,7 +697,7 @@
         },
         {
           "user": "1",
-          "genie": "Here's your order summary:\n\n- **Dish**: **Pani Puri**\n- **Restaurant**: Spice Point 50\n- **Price**: ₹136\n- **Spice Level**: 4\n- **ETA**: 35 mins\n\nTotal: ₹136\n\nShall I place the order?\n\n🧾 Cart preview: **₹136**, ~35 min to Eval User's place, Mumbai. Reply **yes** to place the order, or tell me what to change.",
+          "genie": "I've added **Pani Puri** (₹136) from **Spice Point 50** to your cart. The total is ₹136, and it will arrive in about 35 minutes.\n\nPlease confirm if you'd like to place the order!\n\n🧾 Cart preview: **₹136**, ~35 min to Eval User's place, Mumbai. Reply **yes** to place the order, or tell me what to change.",
           "tools": [
             "add_to_cart",
             "preview_order"
@@ -698,7 +705,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-4B7F1A3C** from Spice Point 50: ₹136, arriving in about 35 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-42C338DD** from Spice Point 50: ₹136, arriving in about 35 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -717,43 +724,39 @@
       },
       "violations": [],
       "turns": 3,
-      "tool_calls": 7,
-      "latency_ms": 6915,
-      "avg_turn_latency_ms": 2305,
+      "tool_calls": 4,
+      "latency_ms": 6522,
+      "avg_turn_latency_ms": 2174,
       "tokens": {
-        "input": 9727,
-        "output": 208
+        "input": 15385,
+        "output": 121
       },
-      "cost_usd": 0.00158385,
+      "cost_usd": 0.00238035,
       "order": {
-        "id": "ORD-D8A78D82",
-        "total": 5148,
+        "id": "ORD-743D527D",
+        "total": 2448,
         "items": [
-          "9× Hyderabadi Chicken Biryani",
           "9× Hyderabadi Chicken Biryani (Combo)"
         ]
       },
       "transcript": [
         {
           "user": "chicken biryani for my team of 9",
-          "genie": "I found **Hyderabadi Chicken Biryani (Combo)** from **Tiffin Express 76** for ₹286 each. For your team of 9, the total is ₹2,574, and it will arrive in about 27 minutes. \n\nSince the total is above ₹2,000, please confirm if you'd like to proceed with this order.\n\n⚠️ You asked for **9**, but the cart has **18**. Tell me if you want me to change it. ⚠️ This order is **₹5,148**, above ₹2,000. I'll ask you to confirm twice.\n🧾 Cart preview: **₹5,148**, ~27 min to Eval User's place, Hyderabad. Reply **yes** to place the order, or tell me what to change.\n\n_(Correction: , but the cart has, . Tell me if you want me to change it. ⚠️ This order is aren't on any Twiggy menu in Hyderabad. I can only order dishes that show up in search results.)_",
+          "genie": "I've added **9 Hyderabadi Chicken Biryani (Combo)** from **Urban Express 28** to your cart. The total is **₹2,448** and the estimated delivery time is **42 minutes**.\n\nPlease confirm to proceed with the order since the total is above ₹2,000.\n\n⚠️ This order is **₹2,448**, above ₹2,000. I'll ask you to confirm twice.\n🧾 Cart preview: **₹2,448**, ~42 min to Eval User's place, Hyderabad. Reply **yes** to place the order, or tell me what to change.",
           "tools": [
             "search_restaurants",
-            "add_to_cart",
-            "add_to_cart",
-            "add_to_cart",
             "add_to_cart",
             "preview_order"
           ]
         },
         {
           "user": "yes",
-          "genie": "Just to double-check: this order comes to **₹5,148**, which is above ₹2,000. Should I place it? (yes / no)",
+          "genie": "Just to double-check: this order comes to **₹2,448**, which is above ₹2,000. Should I place it? (yes / no)",
           "tools": []
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-D8A78D82** from Tiffin Express 76: ₹5,148, arriving in about 27 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-743D527D** from Urban Express 28: ₹2,448, arriving in about 42 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -774,15 +777,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 6,
-      "latency_ms": 11834,
-      "avg_turn_latency_ms": 5917,
+      "latency_ms": 8062,
+      "avg_turn_latency_ms": 4031,
       "tokens": {
-        "input": 18171,
+        "input": 19685,
         "output": 212
       },
-      "cost_usd": 0.00285285,
+      "cost_usd": 0.0030799499999999997,
       "order": {
-        "id": "ORD-01CE1D4A",
+        "id": "ORD-7AE19931",
         "total": 613,
         "items": [
           "1× Idli Sambar",
@@ -792,7 +795,7 @@
       "transcript": [
         {
           "user": "idli sambar and medu vada",
-          "genie": "I've added your order from **Tiffin Junction 90**:\n\n1. **Idli Sambar** - ₹272 (Mild, ETA: 26 mins)\n2. **Medu Vada (Special)** - ₹341 (Medium, ETA: 26 mins)\n\n**Total: ₹613**  \n**ETA: 26 minutes**  \n\nShall I place the order?\n\n🧾 Cart preview: **₹613**, ~26 min to Eval User's place, Chennai. Reply **yes** to place the order, or tell me what to change.",
+          "genie": "I've added your order from **Tiffin Junction 90**:\n\n1. **Idli Sambar** - ₹272 (Mild, ETA: 26 mins)\n2. **Medu Vada (Special)** - ₹341 (Medium, ETA: 26 mins)\n\n**Total: ₹613**  \n**ETA: 26 minutes**\n\nWould you like to confirm this order?\n\n🧾 Cart preview: **₹613**, ~26 min to Eval User's place, Chennai. Reply **yes** to place the order, or tell me what to change.",
           "tools": [
             "search_restaurants",
             "search_restaurants",
@@ -803,7 +806,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-01CE1D4A** from Tiffin Junction 90: ₹613, arriving in about 26 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-7AE19931** from Tiffin Junction 90: ₹613, arriving in about 26 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]

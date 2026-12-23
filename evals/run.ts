@@ -103,6 +103,8 @@ function nextUserMessage(turn: Turn, intent: Intent): string | null {
   if (intent.expect.asks_clarifying_question) return null;
   if (/did you mean/i.test(turn.reply)) return 'yes';
   if (/reply 1, 2 or 3|option 2|which one/i.test(turn.reply)) return '1';
+  // A numbered list of options ("1. … 2. …  Let me know which you'd like") gets the same answer.
+  if (/^\s*(\*\*)?1[.)]/m.test(turn.reply) && /^\s*(\*\*)?2[.)]/m.test(turn.reply)) return '1';
   // An LLM agent may ask an unneeded follow-up ("any dish in mind?", "shall I add it?"). A real user
   // would answer it; the extra turn still counts against turns/latency/cost.
   if (/\?\s*$/.test(turn.reply.trim()) || /would you like|shall i|should i/i.test(turn.reply)) return 'yes, go with your best pick';

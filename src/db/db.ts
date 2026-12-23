@@ -132,6 +132,52 @@ CREATE TABLE IF NOT EXISTS order_events (
   UNIQUE (order_id, status)
 );
 
+-- Group orders: a host opens one, members join with the invite code and add their own dishes.
+-- Each item is checked against the diet/allergens of the member who added it. Only the host can
+-- preview and place; delivery goes to the host's address.
+CREATE TABLE IF NOT EXISTS group_orders (
+  id            TEXT PRIMARY KEY,        -- also the invite code, e.g. GRP-7KQ2MX
+  host_user_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name          TEXT,
+  restaurant_id TEXT REFERENCES restaurants(id),
+  restaurant_chosen INTEGER NOT NULL DEFAULT 0, -- 1 if the host picked it (it then stays even when the group is empty)
+  max_total     INTEGER,                 -- optional group budget set by the host
+  status        TEXT NOT NULL CHECK (status IN ('open','placed','cancelled')),
+  order_id      TEXT,
+  version       INTEGER NOT NULL DEFAULT 0,
+  created_at    TEXT NOT NULL,
+  expires_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_group_orders_host ON group_orders(host_user_id);
+
+CREATE TABLE IF NOT EXISTS group_members (
+  group_id  TEXT NOT NULL REFERENCES group_orders(id) ON DELETE CASCADE,
+  user_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  joined_at TEXT NOT NULL,
+  PRIMARY KEY (group_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_group_members_user ON group_members(user_id);
+
+CREATE TABLE IF NOT EXISTS group_items (
+  group_id TEXT NOT NULL REFERENCES group_orders(id) ON DELETE CASCADE,
+  user_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  dish_id  TEXT NOT NULL REFERENCES dishes(id),
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  added_at TEXT NOT NULL,
+  PRIMARY KEY (group_id, user_id, dish_id)
+);
+
+-- Who ordered what in a placed group order (the bill split).
+CREATE TABLE IF NOT EXISTS group_order_lines (
+  order_id   TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL,
+  dish_id    TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  unit_price INTEGER NOT NULL,
+  quantity   INTEGER NOT NULL,
+  PRIMARY KEY (order_id, user_id, dish_id)
+);
+
 CREATE TABLE IF NOT EXISTS genie_threads (
   id         TEXT PRIMARY KEY,
   user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -146,8 +192,20 @@ export function openDb(file = config.dbPath): DB {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
+  migrate(db);
   seedCatalog(db);
   return db;
+}
+
+/** Adds columns introduced after the first release to databases created before them. */
+function migrate(db: DB): void {
+  const addColumn = (table: string, column: string, ddl: string) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+  };
+  addColumn('confirmations', 'group_id', 'group_id TEXT');
+  addColumn('orders', 'group_id', 'group_id TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_orders_group ON orders(group_id)');
 }
 
 /** Idempotent: (re)loads restaurants and dishes from the dataset, keeping their ids. */

@@ -7,7 +7,7 @@ import { createMcpServer } from '../mcp/server.js';
 import { newId } from '../services/auth.js';
 import type { Services } from '../services/index.js';
 import { LlmAgent } from './llmAgent.js';
-import { isAffirmative, isNegative, parseCommand, parseRequest } from './parse.js';
+import { isAffirmative, isNegative, parseCommand, parseGroupCommand, parseRequest, type GroupCommand } from './parse.js';
 import { RulesAgent } from './rulesAgent.js';
 import { ToolRunner } from './tools.js';
 import { emptyThread, type Agent, type AgentContext, type GenieEvent, type ThreadState, type Usage } from './types.js';
@@ -100,14 +100,28 @@ export class Genie {
     };
     const user = this.services.auth.getUser(userId);
     const ctx: AgentContext = { user, tools, state, emit, say, said: () => reply, cartSummary: cartSummary(this.services.cart.view(user)) };
+    this.enterGroupMode(ctx);
     const turnUsage: Usage = { input_tokens: 0, output_tokens: 0, cost_usd: 0, llm_calls: 0 };
     const text = message.trim().slice(0, 2000);
 
     try {
-      await this.applyStatedConstraints(ctx, text);
+      const groupCmd = state.pending ? null : parseGroupCommand(text, !!tools.groupMode);
+      if (!groupCmd) await this.applyStatedConstraints(ctx, text);
       const versionBefore = this.services.cart.view(user).version;
-      const gated = await this.confirmationGate(ctx, text);
-      if (!gated) {
+      const groupVersionBefore = tools.groupMode ? this.services.groups.current(user)?.version : undefined;
+      const gated = (await this.confirmationGate(ctx, text)) || (groupCmd ? (await this.groupCommand(ctx, groupCmd), true) : false);
+      if (!gated && tools.groupMode) {
+        const u = await agent.run(ctx, text);
+        if (u) {
+          turnUsage.input_tokens += u.input_tokens ?? 0;
+          turnUsage.output_tokens += u.output_tokens ?? 0;
+          turnUsage.cost_usd += u.cost_usd ?? 0;
+          turnUsage.llm_calls += u.llm_calls ?? 0;
+        }
+        await this.afterGroupTurn(ctx, groupVersionBefore);
+        this.guardClaims(ctx, events);
+        if (agent.name === 'llm') this.guardMentions(ctx);
+      } else if (!gated) {
         const u = await agent.run(ctx, text);
         if (u) {
           turnUsage.input_tokens += u.input_tokens ?? 0;
@@ -193,6 +207,8 @@ export class Genie {
       return true;
     }
 
+    if (pending.group_id) return this.placeGroup(ctx, pending);
+
     const res = await tools.call('place_order', { confirmation_id: pending.confirmation_id, user_reconfirmed: pending.requires_reconfirmation });
     if (res.ok) {
       state.pending = null;
@@ -216,6 +232,155 @@ export class Genie {
     state.pending = null;
     ctx.say(`I couldn't place the order: ${res.error?.message ?? 'unknown error'}`);
     return true;
+  }
+
+  // ------------------------------------------------------------ group orders
+
+  /** If the user is in an open group order, cart tools act on it for this turn. */
+  private enterGroupMode(ctx: AgentContext): void {
+    const g = this.services.groups.current(ctx.user);
+    ctx.tools.groupMode = g ? { group_id: g.group_id, is_host: g.you_are_host, restaurant_id: g.restaurant?.restaurant_id ?? null } : null;
+    ctx.group = g
+      ? { group_id: g.group_id, is_host: g.you_are_host, host_name: g.host.name, restaurant: g.restaurant?.name ?? null, members: g.members.length, total: g.total }
+      : null;
+  }
+
+  private groupSummary(g: any): string {
+    const lines = g.members.map((m: any) => {
+      const items = m.items.length ? m.items.map((i: any) => `${i.quantity}× ${i.name}`).join(', ') : '_nothing yet_';
+      return `- **${m.name}**${m.is_host ? ' (host)' : ''}${m.is_you ? ' (you)' : ''}: ${items}${m.subtotal ? ` · ${rupees(m.subtotal)}` : ''}`;
+    });
+    const head = `👥 Group order **${g.group_id}**${g.name ? ` (${g.name})` : ''}${g.restaurant ? ` from **${g.restaurant.name}**` : ''}: ${g.members.length} ${g.members.length === 1 ? 'person' : 'people'}, total **${rupees(g.total)}**${g.max_total ? ` of a ${rupees(g.max_total)} budget` : ''}.`;
+    const warn = g.warnings.filter((w: string) => w.startsWith('Heads-up') || w.includes('no longer fits')).map((w: string) => `⚠️ ${w}`);
+    return [head, ...lines, ...warn].join('\n');
+  }
+
+  private async groupCommand(ctx: AgentContext, cmd: GroupCommand): Promise<void> {
+    const { tools } = ctx;
+    const gm = tools.groupMode;
+    const host = gm?.is_host ?? false;
+    switch (cmd.kind) {
+      case 'start': {
+        const args: Record<string, unknown> = {};
+        if (cmd.name) args.name = cmd.name;
+        if (cmd.budget) args.max_total = cmd.budget;
+        if (cmd.restaurant) {
+          const r = this.services.catalog.findRestaurant(cmd.restaurant, ctx.user.city);
+          if (!r) return ctx.say(`I couldn't find a restaurant called "${cmd.restaurant}" in ${ctx.user.city}. Say "start a group order" and the first dish someone adds will pick the restaurant, or give me the exact name.`);
+          args.restaurant_id = r.id;
+        }
+        const res = await tools.call('create_group_order', args);
+        if (!res.ok) {
+          if (res.error?.code === 'CONFLICT') return ctx.say(`You already have an open group order (**${res.error.details?.group_id}**). Say "show the group order", "place the group order" or "cancel the group order".`);
+          return ctx.say(`I couldn't start a group order: ${res.error?.message}`);
+        }
+        const g = res.data;
+        this.enterGroupMode(ctx);
+        return ctx.say(
+          `🎉 Group order **${g.group_id}** started${g.restaurant ? ` from **${g.restaurant.name}**` : ''}${g.max_total ? ` with a ${rupees(g.max_total)} budget` : ''}. Delivery goes to your address.\n` +
+            `Share the code: friends open Twiggy and say **join ${g.group_id}** (or use *Join a group* in the cart panel). Each person adds their own food, checked against **their own** diet and allergens.\n` +
+            `Tell me what you'd like, and say **place the group order** when everyone's in.`,
+        );
+      }
+      case 'join': {
+        const res = await tools.call('join_group_order', { invite_code: cmd.code });
+        if (!res.ok) return ctx.say(res.error?.code === 'NOT_FOUND' ? `I couldn't find group order ${cmd.code}. Check the code with whoever shared it.` : `I couldn't join ${cmd.code}: ${res.error?.message}`);
+        const g = res.data;
+        this.enterGroupMode(ctx);
+        if (g.you_are_host) return ctx.say(`That's your own group order.\n${this.groupSummary(g)}`);
+        return ctx.say(`You're in! ${g.host.name}'s group order **${g.group_id}**${g.restaurant ? ` from **${g.restaurant.name}**` : ''}. Tell me what you'd like: it's checked against your diet and allergens. ${g.host.name} places the order.\n\n${this.groupSummary(g)}`);
+      }
+      case 'show': {
+        if (!gm) return ctx.say('You are not in an open group order. Say "start a group order" or "join GRP-XXXXXX".');
+        const res = await tools.call('view_group_order', { group_id: gm.group_id });
+        return ctx.say(res.ok ? this.groupSummary(res.data) : `I couldn't load the group order: ${res.error?.message}`);
+      }
+      case 'leave': {
+        if (!gm) return ctx.say("You aren't in an open group order.");
+        if (host) return ctx.say("You're the host, so you can't leave. Say **cancel the group order** to cancel it for everyone.");
+        const res = await tools.call('leave_group_order', { group_id: gm.group_id });
+        tools.groupMode = null;
+        return ctx.say(res.ok ? `You left ${gm.group_id}, and your items were removed.` : `I couldn't leave: ${res.error?.message}`);
+      }
+      case 'cancel': {
+        if (!gm) return ctx.say("You aren't in an open group order.");
+        if (!host) return ctx.say(`Only the host can cancel the group order. You can say **leave the group** to drop out.`);
+        const res = await tools.call('cancel_group_order', { group_id: gm.group_id });
+        if (res.ok) {
+          ctx.state.pending = null;
+          tools.groupMode = null;
+        }
+        return ctx.say(res.ok ? `Cancelled group order ${gm.group_id}. Nothing was ordered.` : `I couldn't cancel it: ${res.error?.message}`);
+      }
+      case 'place': {
+        if (!gm) return ctx.say('You are not in an open group order.');
+        const res = await tools.call('preview_group_order', { group_id: gm.group_id });
+        if (!res.ok) {
+          if (res.error?.code === 'FORBIDDEN') return ctx.say(`Only the host (${ctx.group?.host_name ?? 'the host'}) can place the group order. Your items are in; they'll review and confirm it.`);
+          if (res.error?.code === 'CART_EMPTY') return ctx.say('Nobody has added anything yet. Tell me what you would like.');
+          return ctx.say(`I can't place it yet: ${res.error?.message}`);
+        }
+        return this.captureGroupPreview(ctx, res.data);
+      }
+    }
+  }
+
+  private async captureGroupPreview(ctx: AgentContext, preview: any): Promise<void> {
+    const highValue = preview.total > config.highValueThreshold;
+    ctx.state.pending = {
+      confirmation_id: preview.confirmation_id,
+      total: preview.total,
+      requires_reconfirmation: !!preview.requires_reconfirmation,
+      high_value: highValue,
+      first_yes: false,
+      expires_at: preview.expires_at,
+      group_id: preview.group_id,
+    };
+    ctx.emit({ type: 'preview', preview: { ...preview, high_value: highValue, high_value_threshold: config.highValueThreshold } });
+    const lines = preview.members.map((m: any) => `- **${m.name}**${m.is_you ? ' (you)' : ''}: ${m.items.map((i: any) => `${i.quantity}× ${i.name}`).join(', ')} · ${rupees(m.subtotal)}`);
+    const warn = [
+      ...preview.warnings.filter((w: string) => w.startsWith('Heads-up')).map((w: string) => `⚠️ ${w}`),
+      ...(highValue ? [`⚠️ This order is **${rupees(preview.total)}**, above ${rupees(config.highValueThreshold)}. I'll ask you to confirm twice.`] : []),
+      ...(!highValue && preview.requires_reconfirmation ? [`⚠️ ${preview.reconfirmation_reasons.join(' ')} I'll ask you to confirm twice.`] : []),
+    ];
+    const sep = ctx.said() ? '\n\n' : '';
+    ctx.say(`${sep}🧾 Group order preview from **${preview.restaurant.name}**:\n${lines.join('\n')}\n${warn.length ? warn.join('\n') + '\n' : ''}Total **${rupees(preview.total)}**, ~${preview.eta_minutes} min to ${preview.delivery_address}. Reply **yes** to place it for everyone, or tell me what to change.`);
+  }
+
+  private async placeGroup(ctx: AgentContext, pending: NonNullable<ThreadState['pending']>): Promise<boolean> {
+    const { tools, state } = ctx;
+    const res = await tools.call('place_group_order', { group_id: pending.group_id, confirmation_id: pending.confirmation_id, user_reconfirmed: pending.requires_reconfirmation });
+    if (res.ok) {
+      state.pending = null;
+      state.lastOrderId = res.data.order_id;
+      tools.groupMode = null;
+      ctx.emit({ type: 'order', order: res.data });
+      ctx.say(`✅ Group order placed! **${res.data.order_id}** from ${res.data.restaurant.name}: ${rupees(res.data.total)} for ${res.data.group?.split.length ?? 0} people, arriving in about ${res.data.eta_minutes} min. Everyone in the group gets live updates.\n${(res.data.group?.split ?? []).map((s: any) => `- ${s.name}: ${rupees(s.subtotal)}`).join('\n')}`);
+      return true;
+    }
+    const code = res.error?.code;
+    state.pending = null;
+    if (code === 'CART_CHANGED' || code === 'CONFIRMATION_EXPIRED') {
+      const pv = await tools.call('preview_group_order', { group_id: pending.group_id });
+      if (pv.ok) {
+        ctx.say(code === 'CART_CHANGED' ? 'Someone changed the group order after the preview, so nothing was placed. Here is the updated one:' : 'The previous preview expired, so nothing was placed. Here is a fresh one:');
+        await this.captureGroupPreview(ctx, pv.data);
+        return true;
+      }
+    }
+    ctx.say(`I couldn't place the group order: ${res.error?.message ?? 'unknown error'}`);
+    return true;
+  }
+
+  /** After a planner turn in group mode: report the user's share and what happens next. */
+  private async afterGroupTurn(ctx: AgentContext, versionBefore: number | undefined): Promise<void> {
+    const g = this.services.groups.current(ctx.user);
+    if (!g || g.version === versionBefore) return;
+    const me = g.members.find((m) => m.is_you);
+    ctx.state.pending = null; // a group change invalidates any earlier preview anyway
+    const next = g.you_are_host ? 'Say **place the group order** when everyone has added their food.' : `${g.host.name} (the host) will place it.`;
+    const sep = ctx.said() && !ctx.said().endsWith('\n') ? '\n\n' : '';
+    ctx.say(`${sep}👥 Group order **${g.group_id}** updated: your share **${rupees(me?.subtotal ?? 0)}**, group total **${rupees(g.total)}** (${g.members.length} ${g.members.length === 1 ? 'person' : 'people'}). ${next}`);
   }
 
   /** Records the latest successful preview as pending and asks for an explicit yes. */
@@ -266,16 +431,20 @@ export class Genie {
     const invented: string[] = [];
     const unsafe: string[] = [];
     const seen = new Set<string>();
-    for (const m of reply.matchAll(/\*\*([^*\n]{3,60})\*\*(\s*:)?/g)) {
+    // Pair markers left to right (a short span like **9** must not shift the pairing).
+    for (const m of reply.matchAll(/\*\*([^*\n]+?)\*\*(\s*:)?/g)) {
       if (m[2]) continue; // a label like **Price**: ₹187
       const name = m[1]!.trim();
+      if (name.length < 3 || name.length > 60) continue;
       const key = name.toLowerCase();
       if (seen.has(key) || /[₹\d:]|^(yes|no|note|total|cart|preview|eta)$/i.test(name)) continue;
       seen.add(key);
       const hit = this.services.catalog.lookupMention(name, ctx.user, rules);
-      if (hit.kind === 'unknown') invented.push(name);
+      const line = reply.split('\n').find((l) => l.includes(m[0])) ?? '';
+      // "No **paneer biryani** here" is an honest answer, not an invented dish.
+      const saysUnavailable = /\b(no|not|isn'?t|aren'?t|couldn'?t|can'?t|unavailable|don'?t)\b/i.test(line.slice(0, Math.max(0, line.indexOf(m[0]))) + ' ' + line.slice(line.indexOf(m[0]) + m[0].length, line.indexOf(m[0]) + m[0].length + 25));
+      if (hit.kind === 'unknown' && !saysUnavailable) invented.push(name);
       if (hit.kind === 'unsafe') {
-        const line = reply.split('\n').find((l) => l.includes(m[0])) ?? '';
         if (!refusing.test(line)) unsafe.push(`${name} (${(hit.violations ?? []).map((v) => v.message).join('; ')})`);
       }
     }

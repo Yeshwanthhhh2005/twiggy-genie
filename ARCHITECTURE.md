@@ -129,6 +129,21 @@ Status is *materialised lazily*: every read (`track_order`, lists) and a 1 s tic
 ### 9. Web client
 Plain JS (`public/app.js`), with no build step and a strict CSP (`script-src 'self'`). All server text is HTML-escaped before a tiny markdown pass (bold/italic/line breaks), so restaurant names can't inject markup. Chat streams over `fetch` + SSE parsing, and order tracking uses `EventSource`.
 
+### 10. Group orders
+
+A group order is a shared cart with one host. Each item is stored with the member who added it.
+
+- **Whose rules apply.** Each item is checked against **its owner's** diet and allergens, not the host's. A vegetarian host can order for a non-vegetarian friend, and a gluten-free member can't be given a gluten dish by anyone.
+- **Cross-allergen heads-up.** When one person's dish contains another member's allergen, the preview shows a warning (packed separately). It names the allergen, not whose allergy it is.
+- **Who can do what.**
+  - Members edit only their own items.
+  - Only the host can preview and place.
+  - Placing uses the same confirmation protocol as personal orders: the id is single use, expires, and is bound to a hash of every member's items, prices and the host's address.
+  - Any change after the preview gives `CART_CHANGED`, so the host always confirms exactly what they saw.
+  - Group and personal confirmation ids are not interchangeable.
+- **The order.** A placed group order is one order (the host's) plus `group_order_lines` for the split. Members can read and track it, and the simulator pushes status events to every member. Only the host can cancel.
+- **Genie.** While the user is in an open group, the tool runner routes `add_to_cart`, `update_cart_item` and `view_cart` to the group tools, so both planners work unchanged. Searches are limited to the group's restaurant. Group commands (start, join, show, place, leave, cancel) and the final yes are handled in code. The LLM never gets `place_group_order`.
+
 ## Trade-offs and what I'd change for production
 
 | Today | Production path |

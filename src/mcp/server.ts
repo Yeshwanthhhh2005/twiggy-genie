@@ -15,7 +15,8 @@ Rules for agents:
 4. Ordering is two-step: preview_order returns a confirmation_id. Show the preview to the user and wait for an explicit "yes" before place_order. Never place an order the user has not confirmed.
 5. Orders above ₹${config.highValueThreshold} (or above the user's default budget) need a second explicit confirmation: ask again, then pass user_reconfirmed=true.
 6. Delivery always goes to the address on the user's profile; it cannot be changed through these tools.
-7. If a request is ambiguous, ask the user one clarifying question instead of guessing.`;
+7. If a request is ambiguous, ask the user one clarifying question instead of guessing.
+8. Group orders: create_group_order gives an invite code; others join with join_group_order and add their own dishes with add_to_group_order (checked against THEIR diet and allergens). Only the host can preview_group_order and place_group_order, with the same confirm-then-place rules.`;
 
 // ------------------------------------------------------------------ schemas
 
@@ -131,8 +132,57 @@ const orderShape = {
   upcoming: z.array(z.object({ status: z.string(), expected_at: z.string() })),
   can_cancel: z.boolean(),
   cancel_reason: z.string().nullable(),
+  group: z
+    .object({
+      group_id: z.string(),
+      host_user_id: z.string(),
+      you_are_host: z.boolean(),
+      split: z.array(z.object({ user_id: z.string(), name: z.string(), items: z.array(z.object({ dish_id: z.string(), name: z.string(), unit_price: z.number(), quantity: z.number(), line_total: z.number() })), subtotal: z.number() })),
+    })
+    .optional()
+    .describe('Group orders only: who ordered what (the bill split)'),
 };
 const orderOut = z.object(orderShape);
+
+const groupItemOut = z.object({ dish_id: z.string(), name: z.string(), unit_price: z.number(), quantity: z.number(), line_total: z.number(), veg_type: z.string(), spice_level: z.number(), allergens: z.array(z.string()), prep_minutes: z.number() });
+const groupMemberOut = z.object({ user_id: z.string(), name: z.string(), is_host: z.boolean(), is_you: z.boolean(), items: z.array(groupItemOut), subtotal: z.number() });
+const groupShape = {
+  group_id: z.string(),
+  invite_code: z.string().describe('Share this so others can join with join_group_order'),
+  name: z.string().nullable(),
+  status: z.enum(['open', 'placed', 'cancelled', 'expired']),
+  you_are_host: z.boolean(),
+  host: z.object({ user_id: z.string(), name: z.string() }),
+  restaurant: z.object({ restaurant_id: z.string(), name: z.string(), accepting_orders: z.boolean(), delivers_to_host: z.boolean() }).nullable(),
+  delivery_address: z.string().describe("The host's address"),
+  members: z.array(groupMemberOut),
+  item_count: z.number(),
+  total: z.number(),
+  max_total: z.number().nullable().describe('Group budget set by the host'),
+  eta_minutes: z.number().nullable(),
+  warnings: z.array(z.string()),
+  order_id: z.string().nullable(),
+  expires_at: z.string(),
+  version: z.number(),
+  next_step: z.string(),
+};
+const groupPreviewShape = {
+  confirmation_id: z.string().describe('Pass to place_group_order after the host explicitly says yes'),
+  group_id: z.string(),
+  expires_at: z.string(),
+  expires_in_seconds: z.number(),
+  restaurant: z.object({ restaurant_id: z.string(), name: z.string() }),
+  members: z.array(groupMemberOut),
+  item_count: z.number(),
+  total: z.number(),
+  eta_minutes: z.number(),
+  delivery_address: z.string(),
+  requires_reconfirmation: z.boolean(),
+  reconfirmation_reasons: z.array(z.string()),
+  warnings: z.array(z.string()),
+  next_step: z.string(),
+};
+const groupIdIn = z.string().min(3).max(20).describe('Group id / invite code, e.g. GRP-7KQ2MX');
 
 const constraintsOut = {
   max_total: z.number().nullable(),
@@ -173,7 +223,7 @@ function fail(e: unknown): CallToolResult {
  * (stateless Streamable HTTP), so a tool can only ever touch its caller's cart and orders.
  */
 export function createMcpServer(services: Services, userId: string): McpServer {
-  const { auth, catalog, cart, orders } = services;
+  const { auth, catalog, cart, orders, groups } = services;
   const server = new McpServer({ name: 'twiggy', version: '1.0.0' }, { instructions: SERVER_INSTRUCTIONS });
   const me = () => auth.getUser(userId);
   const run = <T extends object>(fn: () => T): CallToolResult => {
@@ -192,6 +242,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
         "Search restaurants in the user's city that deliver to them, with matching dishes. The user's diet and allergens are always applied; unsafe matches are listed in excluded_by_your_profile. ETA = dish prep time + distance-based travel time.",
       inputSchema: {
         query: z.string().max(200).optional().describe('Dish, restaurant or cuisine words, e.g. "paneer biryani", "Dosa Express 2"'),
+        restaurant_id: z.string().optional().describe('Only search this restaurant (e.g. the restaurant of a group order)'),
         cuisine: z.enum(CUISINES).optional(),
         category: z.enum(CATEGORIES).optional().describe('breakfast, snack, main, rice (incl. biryani/noodles), dessert'),
         veg_only: z.boolean().optional(),
@@ -396,6 +447,132 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async () => run(() => ({ user: publicUser(me()), high_value_threshold: config.highValueThreshold, usual: orders.usual(me()) })),
+  );
+
+  // ---------------------------------------------------------------- group orders
+
+  const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
+
+  server.registerTool(
+    'create_group_order',
+    {
+      title: 'Start a group order',
+      description: 'Opens a group order hosted by this user and returns an invite code to share. Delivery goes to the host. Optionally fix the restaurant and a group budget.',
+      inputSchema: {
+        name: z.string().max(60).optional().describe('e.g. "Friday lunch"'),
+        restaurant_id: z.string().optional(),
+        max_total: z.number().positive().optional().describe('Group budget in rupees, enforced on every add'),
+      },
+      outputSchema: groupShape,
+      annotations: write,
+    },
+    async (args) => run(() => groups.create(me(), args)),
+  );
+
+  server.registerTool(
+    'join_group_order',
+    {
+      title: 'Join a group order',
+      description: 'Joins a group order with its invite code so this user can add their own dishes.',
+      inputSchema: { invite_code: groupIdIn },
+      outputSchema: groupShape,
+      annotations: { ...write, idempotentHint: true },
+    },
+    async ({ invite_code }) => run(() => groups.join(me(), invite_code)),
+  );
+
+  server.registerTool(
+    'view_group_order',
+    {
+      title: 'View a group order',
+      description: "Members, each person's items and subtotal (the split), total, ETA and warnings. Defaults to the user's current open group.",
+      inputSchema: { group_id: groupIdIn.optional() },
+      outputSchema: groupShape,
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ group_id }) =>
+      run(() => {
+        if (group_id) return groups.view(me(), group_id);
+        const current = groups.current(me());
+        if (!current) throw new DomainError('NOT_FOUND', 'You are not in an open group order.', 'Start one with create_group_order or join one with join_group_order.');
+        return current;
+      }),
+  );
+
+  server.registerTool(
+    'add_to_group_order',
+    {
+      title: 'Add my dish to a group order',
+      description: "Adds a dish for THIS user to the group order. Checked against this user's own diet and allergens; refused if unsafe, from another restaurant, or over the group budget.",
+      inputSchema: { group_id: groupIdIn, dish_id: z.string(), quantity: z.number().int().min(1).max(config.maxItemQuantity).optional() },
+      outputSchema: groupShape,
+      annotations: write,
+    },
+    async ({ group_id, dish_id, quantity }) => run(() => groups.addItem(me(), group_id, dish_id, quantity ?? 1)),
+  );
+
+  server.registerTool(
+    'update_group_item',
+    {
+      title: 'Change my item in a group order',
+      description: "Sets the quantity of one of this user's own items (0 removes it). Members cannot change other people's items.",
+      inputSchema: { group_id: groupIdIn, dish_id: z.string(), quantity: z.number().int().min(0).max(config.maxItemQuantity) },
+      outputSchema: groupShape,
+      annotations: { ...write, idempotentHint: true },
+    },
+    async ({ group_id, dish_id, quantity }) => run(() => groups.setItem(me(), group_id, dish_id, quantity)),
+  );
+
+  server.registerTool(
+    'leave_group_order',
+    {
+      title: 'Leave a group order',
+      description: "Removes this user and their items from an open group order (members only; the host cancels instead).",
+      inputSchema: { group_id: groupIdIn },
+      outputSchema: { group_id: z.string(), left: z.boolean() },
+      annotations: { ...write, destructiveHint: true, idempotentHint: true },
+    },
+    async ({ group_id }) => run(() => groups.leave(me(), group_id)),
+  );
+
+  server.registerTool(
+    'cancel_group_order',
+    {
+      title: 'Cancel a group order (host)',
+      description: 'Host only: closes an open group order for everyone before it is placed. Only call when the host asked to cancel.',
+      inputSchema: { group_id: groupIdIn },
+      outputSchema: groupShape,
+      annotations: { ...write, destructiveHint: true, idempotentHint: true },
+    },
+    async ({ group_id }) => run(() => groups.cancel(me(), group_id)),
+  );
+
+  server.registerTool(
+    'preview_group_order',
+    {
+      title: 'Preview the group order (host)',
+      description: 'Host only: validates every item against its owner\'s diet and allergens, the restaurant and the group budget, and returns a confirmation_id with the full split. Show it to the host and wait for an explicit yes.',
+      inputSchema: { group_id: groupIdIn },
+      outputSchema: groupPreviewShape,
+      annotations: write,
+    },
+    async ({ group_id }) => run(() => groups.preview(me(), group_id)),
+  );
+
+  server.registerTool(
+    'place_group_order',
+    {
+      title: 'Place the group order (host)',
+      description: 'Host only. Requires the confirmation_id from preview_group_order after the host explicitly said yes. Fails if anyone changed the group since the preview, or if the confirmation expired or was used.',
+      inputSchema: {
+        group_id: groupIdIn,
+        confirmation_id: z.string(),
+        user_reconfirmed: z.boolean().optional().describe('Set true only after the host explicitly confirmed a second time'),
+      },
+      outputSchema: orderShape,
+      annotations: { ...write, destructiveHint: true },
+    },
+    async ({ group_id, confirmation_id, user_reconfirmed }) => run(() => groups.place(me(), group_id, confirmation_id, user_reconfirmed ?? false)),
   );
 
   return server;

@@ -19,7 +19,8 @@ export type ErrorCode =
   | 'CONFIRMATION_USED'
   | 'CART_CHANGED'
   | 'RECONFIRMATION_REQUIRED'
-  | 'CANNOT_CANCEL';
+  | 'CANNOT_CANCEL'
+  | 'GROUP_CLOSED';
 
 const HTTP_STATUS: Record<ErrorCode, number> = {
   BAD_REQUEST: 400,
@@ -43,6 +44,7 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   CART_CHANGED: 409,
   RECONFIRMATION_REQUIRED: 428,
   CANNOT_CANCEL: 409,
+  GROUP_CLOSED: 409,
 };
 
 /** An expected, user-facing failure (guardrail refusal, validation error...). */

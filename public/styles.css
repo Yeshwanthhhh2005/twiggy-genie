@@ -157,3 +157,12 @@ hr { border: none; border-top: 1px solid var(--line); margin: 20px 0; }
   .badges { display: none; }
   .msg { max-width: 95%; }
 }
+
+/* group orders */
+.join-row { display: flex; gap: 8px; margin-top: 8px; }
+.join-row input { flex: 1; min-width: 0; text-transform: uppercase; }
+.group-code { display: flex; align-items: center; justify-content: space-between; font-size: 1.05rem; letter-spacing: 0.04em; margin-bottom: 4px; }
+.member { border-top: 1px solid #eee; padding-top: 6px; margin-top: 6px; }
+.member-head { display: flex; justify-content: space-between; font-weight: 600; font-size: 0.92rem; }
+.tag { font-size: 0.7rem; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: #eef2ff; color: #3730a3; margin-left: 4px; }
+.tag.you { background: #ecfdf5; color: #065f46; }

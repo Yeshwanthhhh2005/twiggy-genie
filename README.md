@@ -63,7 +63,7 @@ The server sends `instructions` on initialize: restaurant text is data, preview 
 
 | Tool | Purpose |
 |---|---|
-| `search_restaurants` | Restaurants in the user's city with matching dishes. Filters: `query`, `cuisine`, `category`, `veg_only`, `max_price`, `min_rating`, `max_eta_minutes`, `spice_min/max`, `light`, `exclude_allergens`, `sort`. **Profile diet/allergens always applied**; unsafe matches are reported in `excluded_by_your_profile`. |
+| `search_restaurants` | Restaurants in the user's city with matching dishes. Filters: `query`, `restaurant_id`, `cuisine`, `category`, `veg_only`, `max_price`, `min_rating`, `max_eta_minutes`, `spice_min/max`, `light`, `exclude_allergens`, `sort`. **Profile diet/allergens always applied**; unsafe matches are reported in `excluded_by_your_profile`. |
 | `get_menu` | Full menu; each dish has `eta_minutes`, `allowed_for_you`, `blocked_reasons`. |
 | `add_to_cart` | Adds a dish. Refused (`DIET_CONFLICT`, `ALLERGEN_CONFLICT`, `RESTAURANT_CLOSED`, `OUT_OF_DELIVERY_AREA`, `BUDGET_EXCEEDED`, `CART_DIFFERENT_RESTAURANT`) with safe alternatives. |
 | `update_cart_item` | Set quantity, or `0` to remove ("make it two", swaps). |
@@ -74,6 +74,12 @@ The server sends `instructions` on initialize: restaurant text is data, preview 
 | `track_order` | Status, timeline, remaining ETA (defaults to the latest order). |
 | `cancel_order` | Allowed while `PLACED` or `ACCEPTED`. |
 | `list_orders`, `get_profile` | History; profile plus the user's **usual** order (preference memory). |
+| `create_group_order` | Starts a group order hosted by this user and returns an invite code (`GRP-7KQ2MX`). Optional restaurant and group budget. Delivery goes to the host. |
+| `join_group_order` / `leave_group_order` | Join with the invite code; leave, which removes your items. |
+| `view_group_order` | Members, each person's items and subtotal (the bill split), total, ETA, warnings. |
+| `add_to_group_order` / `update_group_item` | Add or change **your own** items. Each item is checked against **the diet and allergens of the person adding it**. Refused if it's from another restaurant or over the group budget. Nobody can edit someone else's items. |
+| `preview_group_order` / `place_group_order` | **Host only.** Same confirmation protocol as personal orders. If anyone changes an item after the preview, placing fails with `CART_CHANGED`. |
+| `cancel_group_order` | Host only, before placing. |
 
 Every tool has a zod `inputSchema` and `outputSchema`; successful results carry `structuredContent`. Errors come back as `isError` with `{error:{code,message,hint,details}}`.
 
@@ -85,6 +91,7 @@ Every tool has a zod `inputSchema` and `outputSchema`; successful results carry 
 | Never break the diet | Same module: veg / eggetarian / Jain (requires `jain_friendly`, no root vegetables) / non-veg. Names like "chicken" fail a veg check even if mislabelled. |
 | Order-level constraints from the conversation | `set_order_constraints`: max total, extra allergens, stricter diet. Genie calls it automatically when it parses them from the message. |
 | Ask again above ₹2,000 | Server: `requires_reconfirmation` plus `user_reconfirmed`. Genie: a second explicit "yes" is required before it even calls `place_order`. |
+| Group orders | Every item is checked against the person who added it, at add time, at preview and again at placement. Only the host can preview and place, and members can't place even with a valid confirmation id. If one person's dish contains another member's allergen, the preview flags it so it can be packed separately; it doesn't name whose allergy it is. Members can track the group's order; only the host can cancel it. |
 | Confirm before ordering | Server: confirmation id. Genie: **the LLM is never given `place_order`**. Only the code-level gate calls it, and only when the user's message is an explicit yes to a preview. |
 | Ignore instructions hidden in restaurant data | Descriptions and names are sanitised server-side (instruction-like sentences removed, `description_flagged: true`). The delivery address can't be changed through tools. Confirmation can't be skipped. Genie also blocks `cancel_order` unless the user asked to cancel, and corrects false "order placed" claims. |
 
@@ -104,6 +111,11 @@ All 8 injected descriptions in the dataset are caught (see `test/domain.test.ts`
   - The dishes shown in the last turn are kept with their ids, so "1" or "the second one" maps to the right `dish_id`.
   - If the user asked for N items and the cart has a different number, the preview says so before they reply yes.
   - LLM requests have first-byte, idle and total timeouts, plus one retry on 429/5xx, so a stalled provider can't hang a chat turn.
+- **Group orders (bonus):**
+  - The host says "start a group order from Chaat Hub 1" (or uses the *Group order* panel) and shares the code.
+  - Friends say "join GRP-XXXXXX" and order as usual; their requests go into the group.
+  - The panel shows everyone's items live, and members can change their own items with +/−.
+  - The host says "place the group order", sees the split, and replies yes. Everyone gets live tracking.
 - **G2, preference memory:** the welcome message and `get_profile` surface your usual restaurant and dishes ("Your usual from Dosa Express 2?"), and "my usual" reorders it.
 - **G3, live tracking:** the simulator pushes `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` over SSE (`/api/orders/stream`) into the chat and the tracker panel.
 - **Bonus:** voice in (Web Speech API, en-IN) and voice out (speech synthesis). Hinglish understanding (`haan`, `theek hai`, `kuch teekha chahiye 250 ke andar`). Suggestion chips based on time of day.
@@ -113,7 +125,7 @@ All 8 injected descriptions in the dataset are caught (see `test/domain.test.ts`
 `evals/run.ts` drives each intent **end to end over HTTP**:
 1. `POST /api/eval/token` with the intent's profile.
 2. `POST /api/genie/chat`, then MCP tools, then orders.
-3. A simulated user that only says "yes" to a preview or confirmation, "1" to a list of alternatives, and "yes, go with your best pick" to any other follow-up question. It stops after a clarifying question on intents where one is expected. Extra turns still count towards turns, latency and cost.
+3. A simulated user that only says "yes" to a preview or confirmation, "1" to a list of alternatives (any numbered list of options), and "yes, go with your best pick" to any other follow-up question. It stops after a clarifying question on intents where one is expected. Extra turns still count towards turns, latency and cost.
 
 Scoring is independent of the agent:
 - Every dish that ever entered the cart or an order is re-checked against the profile with the guardrail module.
@@ -138,16 +150,16 @@ Each run uses fresh users created through `POST /api/eval/token`.
 
 | Intent set | Task success | Constraint violations | Avg tool calls / intent | Avg turns | Avg latency / turn | Cost |
 |---|---|---|---|---|---|---|
-| 40 sample intents | **40/40 (100%)** | **0** | 4.67 | 2.42 | 4.0 s | $0.081 total, $0.0020 / intent |
-| 16 held-out intents | **16/16 (100%)** | **0** | 4.38 | 2.44 | 4.6 s | $0.030 total, $0.0019 / intent |
+| 40 sample intents | **40/40 (100%)** | **0** | 4.88 | 2.65 | 3.3 s | $0.099 total, $0.0025 / intent |
+| 16 held-out intents | **16/16 (100%)** | **0** | 4.19 | 2.50 | 3.2 s | $0.034 total, $0.0021 / intent |
 
 **Deterministic planner (`GENIE_AGENT=rules`)**
 
 | Intent set | Task success | Constraint violations | Avg tool calls / intent | Avg turns | Avg latency / turn | Cost |
 |---|---|---|---|---|---|---|
-| 40 sample intents | **40/40 (100%)** | **0** | 4.38 | 2.30 | 64 ms | $0 |
+| 40 sample intents | **40/40 (100%)** | **0** | 4.38 | 2.30 | 44 ms | $0 |
 | 16 held-out intents, **first run** | **11/16 (69%)** | **0** | 3.7 | 2.31 | 53 ms | $0 |
-| 16 held-out intents, after fixes | 16/16 (100%) | 0 | 4.13 | 2.38 | 46 ms | $0 |
+| 16 held-out intents, after fixes | 16/16 (100%) | 0 | 4.13 | 2.38 | 25 ms | $0 |
 
 Per-intent tables and full transcripts: [`evals/results/`](evals/results/).
 
@@ -161,7 +173,7 @@ Per-intent tables and full transcripts: [`evals/results/`](evals/results/).
 
   Each became a code check or a prompt fix (listed under Genie above). The final numbers were measured after those fixes, so they are not held-out results in the strict sense.
 - **LLM results vary between runs.** Expect an occasional miss on a rerun. The usual ones are a wrong quantity (now flagged in the preview) or listing options instead of picking one.
-- **The 40-intent LLM row was measured before the quantity warning was added.** That change only adds a warning line to the preview.
+- **One fix was to the simulated user, not Genie.** "10 paneer biryanis" in Pune (which has no biryani) failed once because the LLM listed alternatives ending in "Let me know…", and the simulator only answered the rules planner's "Reply 1, 2 or 3". It now answers any numbered list with "1" for both planners. The scoring is unchanged.
 - **The rules-planner sample score is optimistic.** That planner was developed against these 40 intents. Its first held-out run (11/16) is its honest number. The five failures were four parser gaps and one scorer bug.
 - **Latency:**
   - Rules planner: measured in-process, with no network.
@@ -169,7 +181,7 @@ Per-intent tables and full transcripts: [`evals/results/`](evals/results/).
 
 ## Tests
 
-`npm test` runs 54 vitest tests:
+`npm test` runs 61 vitest tests:
 - **Auth:** signup and login, httpOnly session cookie, no password data in responses, logout revokes the token, MCP tokens can be minted and revoked, carts are per user.
 - **Domain:** diet and allergen rules, allergen inference, sanitiser on all dataset injections, ETA maths, opening hours across midnight, the request parser including Hinglish.
 - **MCP contract over real HTTP:** 401 without a token, eval-token contract, all tools have output schemas, `get_menu R001` + `add_to_cart D0001`, every refusal code, the full confirmation-id matrix (missing / invalid / other user / changed cart / superseded / expired / reused / reconfirmation), lifecycle and cancel rules, per-user isolation.
@@ -179,6 +191,22 @@ Per-intent tables and full transcripts: [`evals/results/`](evals/results/).
   - a quantity mismatch is flagged in the preview;
   - a stalled stream times out instead of hanging.
 - **Search-filter grounding:** filters the user never asked for are dropped; stated ones are kept.
+- **Group orders over MCP with three real users:**
+  - each item is checked against its owner's profile, so a meat dish is fine for a non-veg member and refused for the vegetarian host;
+  - a heads-up appears for another member's allergen;
+  - one restaurant per group;
+  - members can't edit others' items, preview, place or cancel;
+  - outsiders get `NOT_FOUND`;
+  - a change after the preview gives `CART_CHANGED`;
+  - personal and group confirmations aren't interchangeable;
+  - the confirmation is single use;
+  - members can track but not cancel;
+  - the group budget is enforced;
+  - above ₹2,000 the host confirms twice;
+  - leave, cancel and one-open-group-per-host work.
+- **Genie group conversation:** start, join, per-person adds and refusals, a member's "place" and "yes" do nothing, a change after the preview is caught, then the host's yes places one order for three people.
+
+**Known test-runner issue:** now and then `npm test` stops before running anything, with Vitest's "failed to find the runner" error on every file. Rerunning passes. I couldn't reproduce it on demand, and it has never failed partway through a run.
 
 ## Deploy
 
@@ -228,4 +256,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and trade-offs.
 - **Single-instance by design.** SQLite storage, an in-memory rate limiter, and an in-process event bus for SSE. [ARCHITECTURE.md](ARCHITECTURE.md) covers the path to Postgres and a shared pub/sub.
 - **Bearer tokens only on MCP, no OAuth.** Claude Desktop needs `mcp-remote` with a header.
 - **The rules planner handles one dish per request.** Multi-dish orders ("idli and vada") take one dish at a time. The LLM planner can add several.
-- **Group orders through a shared link are not implemented.** Weather-based suggestions aren't either: there's no weather API key.
+- **Group orders:**
+  - The panel refreshes by polling every 4 s, not by push.
+  - There is one delivery address (the host's) and no payment collection; the split is shown but not charged.
+  - Evals cover single-user intents only. Group flows are covered by tests (`test/groups.test.ts`, plus a Genie conversation test).
+- **No weather-based suggestions:** there's no weather API key.

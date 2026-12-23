@@ -50,6 +50,8 @@ export interface DishView {
 
 export interface SearchParams {
   query?: string;
+  /** Only this restaurant (used for group orders, where everyone orders from one place). */
+  restaurant_id?: string;
   cuisine?: string;
   category?: Category;
   veg_only?: boolean;
@@ -295,6 +297,7 @@ export class Catalog {
       const groups = new Map<string, { r: Restaurant; view: RestaurantView; dishes: Array<DishView & { score: number }> }>();
       for (const r of this.restaurants.values()) {
         if (r.city !== user.city) continue;
+        if (p.restaurant_id && r.id !== p.restaurant_id) continue;
         const rView = this.restaurantView(r, user);
         if (!rView.delivers_to_you) continue;
         const nameHit = qTokens.length > 0 && scoreText({ name: '' } as Dish, r, 'all') > 0;
@@ -361,7 +364,7 @@ export class Catalog {
     return {
       city: user.city,
       applied_rules: { diet: effective.diet, allergens_excluded: excluded },
-      filters: compact({ query: p.query, cuisine, category, veg_only: p.veg_only, max_price: p.max_price, min_rating: p.min_rating, max_eta_minutes: p.max_eta_minutes, spice_min: p.spice_min, spice_max: p.spice_max, light: p.light, sort }),
+      filters: compact({ query: p.query, restaurant_id: p.restaurant_id, cuisine, category, veg_only: p.veg_only, max_price: p.max_price, min_rating: p.min_rating, max_eta_minutes: p.max_eta_minutes, spice_min: p.spice_min, spice_max: p.spice_max, light: p.light, sort }),
       total_restaurants: results.length,
       results: results.slice(0, limit).map(({ g, eta }) => ({
         ...g.view,
@@ -371,6 +374,13 @@ export class Catalog {
       excluded_by_your_profile: [...blocked.entries()].slice(0, 8).map(([dish_name, reasons]) => ({ dish_name, reasons: [...reasons] })),
       notes,
     };
+  }
+
+  /** A restaurant in the city by (approximate) name, e.g. "dosa express 2". */
+  findRestaurant(name: string, city: string): Restaurant | null {
+    const q = normalize(name);
+    const inCity = [...this.restaurants.values()].filter((r) => r.city === city);
+    return inCity.find((r) => normalize(r.name) === q) ?? inCity.find((r) => normalize(r.name).startsWith(q) || q.startsWith(normalize(r.name))) ?? null;
   }
 
   /**

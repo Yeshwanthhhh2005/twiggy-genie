@@ -131,7 +131,7 @@
     renderBadges();
     $('#messages').innerHTML = '';
     connectOrderStream();
-    await Promise.all([refreshCart(), loadWelcome(), loadLatestOrder()]);
+    await Promise.all([refreshCart(), refreshGroup(), loadWelcome(), loadLatestOrder()]);
     if (state.threadId) await restoreThread();
     $('#input').focus();
   }
@@ -252,14 +252,19 @@
   function previewCard(p) {
     const c = document.createElement('div');
     c.className = 'card preview';
+    const lines = p.members
+      ? p.members
+          .map((m) => `<div class="line"><span><b>${esc(m.name)}</b>${m.is_you ? ' (you)' : ''}: ${m.items.map((i) => `${esc(i.quantity)}× ${esc(i.name)}`).join(', ')}</span><span>${rupees(m.subtotal)}</span></div>`)
+          .join('')
+      : p.items.map((i) => `<div class="line"><span>${esc(i.quantity)}× ${esc(i.name)}</span><span>${rupees(i.line_total)}</span></div>`).join('');
     c.innerHTML =
-      `<h3>🧾 ${esc(p.restaurant?.name || 'Your order')}</h3>` +
-      p.items.map((i) => `<div class="line"><span>${esc(i.quantity)}× ${esc(i.name)}</span><span>${rupees(i.line_total)}</span></div>`).join('') +
+      `<h3>🧾 ${p.members ? '👥 Group order · ' : ''}${esc(p.restaurant?.name || 'Your order')}</h3>` +
+      lines +
       `<div class="line total"><span>Total · ~${esc(p.eta_minutes)} min</span><span>${rupees(p.total)}</span></div>` +
       `<div class="line small muted"><span>Deliver to</span><span>${esc(p.delivery_address || state.user.address)}</span></div>` +
       (p.high_value ? `<div class="warn">⚠️ Above ${rupees(p.high_value_threshold)}: you'll be asked to confirm twice.</div>` : '') +
       (p.warnings || []).filter((w) => !/must confirm again/.test(w)).map((w) => `<div class="warn">⚠️ ${esc(w)}</div>`).join('') +
-      `<div class="actions"><button class="primary" type="button" data-say="yes">Yes, place order</button><button class="ghost" type="button" data-say="no">Not yet</button></div>`;
+      `<div class="actions"><button class="primary" type="button" data-say="yes">Yes, place ${p.members ? 'it for everyone' : 'order'}</button><button class="ghost" type="button" data-say="no">Not yet</button></div>`;
     $$('button[data-say]', c).forEach((b) =>
       b.addEventListener('click', () => {
         $$('button', c).forEach((x) => (x.disabled = true));
@@ -365,6 +370,9 @@
       case 'cart':
         renderCart(e.cart);
         break;
+      case 'group':
+        renderGroup(e.group);
+        break;
       case 'preview':
         m.extras.appendChild(previewCard(e.preview));
         scroll();
@@ -373,6 +381,7 @@
         m.extras.appendChild(orderCard(e.order));
         renderTracker(e.order);
         refreshCart();
+        refreshGroup();
         break;
       case 'done':
         m.meta.textContent = `${e.agent} · ${e.tool_calls} tool call${e.tool_calls === 1 ? '' : 's'} · ${(e.latency_ms / 1000).toFixed(1)} s${e.usage?.llm_calls ? ` · ${e.usage.input_tokens + e.usage.output_tokens} tokens` : ''}`;
@@ -422,6 +431,87 @@
     );
   }
   $('#btn-clear-cart').addEventListener('click', async () => renderCart(await api('/cart', { method: 'DELETE' })));
+
+  // ------------------------------------------------------------ group order panel
+  // Actions go through Genie as chat messages, so they show up in the conversation and trace.
+  async function refreshGroup() {
+    try {
+      const { group } = await api('/groups/current');
+      renderGroup(group);
+    } catch (e) {
+      if (e.status === 401) showAuth();
+    }
+  }
+  function renderGroup(g) {
+    const box = $('#group');
+    clearInterval(state.groupTimer);
+    state.group = g && g.status === 'open' ? g : null;
+    $('#group-status').textContent = state.group ? (g.you_are_host ? 'you are the host' : `host: ${g.host.name}`) : '';
+    if (!state.group) {
+      box.innerHTML =
+        `<p class="muted small">Order together: everyone adds their own food, each checked against their own diet and allergens. One delivery, a split bill.</p>` +
+        `<div class="actions"><button type="button" class="ghost" id="btn-group-start">Start a group order</button></div>` +
+        `<form id="group-join" class="join-row"><input id="group-code" placeholder="GRP-XXXXXX" maxlength="12" aria-label="Invite code" autocomplete="off" /><button class="ghost" type="submit">Join</button></form>`;
+      $('#btn-group-start').addEventListener('click', () => send('start a group order'));
+      $('#group-join').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const code = $('#group-code').value.trim();
+        if (code) send(`join ${code}`);
+      });
+      return;
+    }
+    box.innerHTML =
+      `<div class="group-code"><b>${esc(g.invite_code)}</b><button type="button" class="link" id="btn-group-copy">Copy code</button></div>` +
+      `<div class="muted small">${g.restaurant ? esc(g.restaurant.name) : 'Restaurant: set by the first dish'}${g.eta_minutes ? ` · ~${esc(g.eta_minutes)} min` : ''} · to ${esc(g.delivery_address)}</div>` +
+      g.members
+        .map(
+          (m) =>
+            `<div class="member"><div class="member-head"><span>${esc(m.name)}${m.is_host ? ' <span class="tag">host</span>' : ''}${m.is_you ? ' <span class="tag you">you</span>' : ''}</span><span>${rupees(m.subtotal)}</span></div>` +
+            (m.items.length
+              ? m.items
+                  .map(
+                    (i) =>
+                      `<div class="cart-item"><div><span class="veg-dot ${esc(i.veg_type)}"></span>${esc(i.name)}</div>` +
+                      (m.is_you
+                        ? `<div class="qty"><button type="button" data-gdish="${esc(i.dish_id)}" data-q="${i.quantity - 1}" aria-label="Decrease">−</button><b>${esc(i.quantity)}</b><button type="button" data-gdish="${esc(i.dish_id)}" data-q="${i.quantity + 1}" aria-label="Increase">+</button></div>`
+                        : `<div class="sub">${esc(i.quantity)}×</div>`) +
+                      `</div>`,
+                  )
+                  .join('')
+              : `<div class="muted small">nothing yet</div>`) +
+            `</div>`,
+        )
+        .join('') +
+      `<div class="cart-total"><span>Group total</span><span>${rupees(g.total)}</span></div>` +
+      (g.max_total ? `<div class="muted small">Group budget: ${rupees(g.max_total)}</div>` : '') +
+      (g.warnings.length ? `<ul class="warnings">${g.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : '') +
+      `<div class="actions">` +
+      (g.you_are_host
+        ? `<button type="button" class="primary" data-gsay="place the group order">Review &amp; place</button><button type="button" class="ghost" data-gsay="cancel the group order">Cancel group</button>`
+        : `<button type="button" class="ghost" data-gsay="leave the group">Leave group</button>`) +
+      `</div>`;
+    $('#btn-group-copy').addEventListener('click', () => navigator.clipboard?.writeText(g.invite_code));
+    $$('button[data-gsay]', box).forEach((b) => b.addEventListener('click', () => send(b.dataset.gsay)));
+    $$('button[data-gdish]', box).forEach((b) =>
+      b.addEventListener('click', async () => {
+        try {
+          renderGroup(await api(`/groups/${encodeURIComponent(g.group_id)}/items/${encodeURIComponent(b.dataset.gdish)}`, { method: 'PATCH', body: { quantity: Number(b.dataset.q) } }));
+        } catch (err) {
+          addSystem(esc(err.message));
+        }
+      }),
+    );
+    // Other people add food from their own devices: refresh while the group is open.
+    state.groupTimer = setInterval(async () => {
+      if (document.hidden || state.busy) return;
+      try {
+        const { group } = await api('/groups/current');
+        if (!group || group.version !== state.group?.version) renderGroup(group);
+      } catch {
+        /* ignore */
+      }
+    }, 4000);
+  }
 
   // ------------------------------------------------------------ order tracking (SSE push)
   async function loadLatestOrder() {

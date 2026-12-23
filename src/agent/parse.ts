@@ -263,3 +263,43 @@ function swapCommand(targetRaw: string | null, desireRaw: string): Command {
 export function mentionsCancel(text: string): boolean {
   return /\b(cancel|cancle|rad karo|nahi chahiye)\b/.test(normalize(text));
 }
+
+// ---------------------------------------------------------------- group orders
+
+export type GroupCommand =
+  | { kind: 'start'; restaurant: string | null; budget: number | null; name: string | null }
+  | { kind: 'join'; code: string }
+  | { kind: 'show' }
+  | { kind: 'place' }
+  | { kind: 'leave' }
+  | { kind: 'cancel' };
+
+const GROUP_CODE = /\bGRP[-\s]?([2-9A-HJ-NP-Z]{6})\b/i;
+
+/**
+ * Group-order commands. `inGroup` widens "place order" / "checkout" to mean the group order
+ * while the user is in one.
+ */
+export function parseGroupCommand(text: string, inGroup = false): GroupCommand | null {
+  const code = GROUP_CODE.exec(text);
+  const t = ` ${normalize(text)} `;
+  if (code && (/\b(join|code|add me|count me|i m in|im in)\b/.test(t) || normalize(text).replace(/\s/g, '').length <= 10)) {
+    return { kind: 'join', code: `GRP-${code[1]!.toUpperCase()}` };
+  }
+  const group = /\b(group|team|office|friends|party) order\b|\bgroup\b/.test(t);
+  if (!group) {
+    if (inGroup && /\b(checkout|check out|place (the |my |our )?order|order now|confirm (the |my |our )?order|finali[sz]e)\b/.test(t)) return { kind: 'place' };
+    return null;
+  }
+  if (/\bcancel\b/.test(t)) return { kind: 'cancel' };
+  if (/\b(leave|exit|quit)\b/.test(t)) return { kind: 'leave' };
+  if (/\b(start|create|open|begin|new|host|make|set ?up|organi[sz]e)\b/.test(t)) {
+    const from = /\bfrom ([a-z][a-z ]*?\d+)\b/.exec(t) ?? /\bfrom ([a-z][a-z ]+?)(?= under| below| with| budget| for|$| $)/.exec(t);
+    const budget = /\b(?:under|below|budget(?: of)?|max|up ?to|within)\s*(?:rs\s*)?(\d{3,5})\b/.exec(t);
+    const named = /\b(?:called|named|for) ([a-z][a-z ]{2,30}?)(?= from| under| budget|$| $)/.exec(t);
+    return { kind: 'start', restaurant: from ? from[1]!.trim() : null, budget: budget ? Number(budget[1]) : null, name: named ? named[1]!.trim() : null };
+  }
+  if (/\b(place|checkout|check out|finali[sz]e|submit|confirm|review|preview|order it|send)\b/.test(t)) return { kind: 'place' };
+  if (/\b(show|view|see|status|who|what s in|whats in|details)\b/.test(t) || /^\s*group( order)?\s*$/.test(t)) return { kind: 'show' };
+  return null;
+}
