@@ -148,6 +148,7 @@ export class CartService {
       const v = verdict.violations[0];
       throw new DomainError(v.code, `${v.message}. Not added.`, 'Tell the user why, and offer the safe alternatives listed in details. Never work around this check.', {
         violations: verdict.violations.map((x) => x.message),
+        ...(this.catalog.deliversTo(this.catalog.restaurant(dish.restaurant_id), user) ? {} : { note: `This dish is from a restaurant that does not deliver to the user's address in ${user.city}; it was probably the wrong dish_id.` }),
         safe_alternatives: this.alternatives(user, dish, rules),
       });
     }
@@ -162,6 +163,8 @@ export class CartService {
 
   private alternatives(user: User, dish: Dish, rules: Rules) {
     const r = this.catalog.restaurant(dish.restaurant_id);
+    // Alternatives from a restaurant that can't deliver here would only mislead.
+    if (!this.catalog.deliversTo(r, user) || !this.catalog.acceptingOrders(r)) return [];
     const cat = dishCategory(dish.name);
     return this.catalog
       .menuOf(r.id)

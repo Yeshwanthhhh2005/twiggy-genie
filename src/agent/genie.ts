@@ -122,9 +122,17 @@ export class Genie {
         if (cartNow.items.length && (cartChanged || agentPreviewed) && !previewIsCurrent(events)) {
           await tools.call('preview_order');
         }
-        if (cartNow.items.length && previewIsCurrent(events)) await this.capturePreview(ctx);
+        if (cartNow.items.length && previewIsCurrent(events)) {
+          // The planner (LLM or rules) may get the quantity wrong; say so before the user says yes.
+          const asked = parseCommand(text) ? null : parseRequest(text).quantity;
+          const inCart = cartNow.items.reduce((n, i) => n + i.quantity, 0);
+          const quantityNote = asked && asked > 1 && inCart !== asked ? `⚠️ You asked for **${asked}**, but the cart has **${inCart}**. Tell me if you want me to change it.` : null;
+          if (quantityNote) emit({ type: 'guardrail', rule: 'quantity_mismatch', message: `Asked for ${asked}, cart has ${inCart}` });
+          await this.capturePreview(ctx, undefined, quantityNote);
+        }
         else if (cartChanged) state.pending = null;
         this.guardClaims(ctx, events);
+        if (agent.name === 'llm') this.guardMentions(ctx);
       }
     } catch (e: any) {
       console.error('[genie]', e);
@@ -211,7 +219,7 @@ export class Genie {
   }
 
   /** Records the latest successful preview as pending and asks for an explicit yes. */
-  private async capturePreview(ctx: AgentContext, direct?: any): Promise<void> {
+  private async capturePreview(ctx: AgentContext, direct?: any, extraWarning?: string | null): Promise<void> {
     let preview = direct;
     if (!preview) {
       // The latest confirmation row is authoritative (the server only honours the newest preview).
@@ -231,7 +239,7 @@ export class Genie {
       expires_at: preview.expires_at,
     };
     ctx.emit({ type: 'preview', preview: { ...preview, high_value: highValue, high_value_threshold: config.highValueThreshold } });
-    const warn: string[] = [];
+    const warn: string[] = extraWarning ? [extraWarning] : [];
     if (highValue) warn.push(`⚠️ This order is **${rupees(preview.total)}**, above ${rupees(config.highValueThreshold)}. I'll ask you to confirm twice.`);
     if (ctx.user.default_budget && preview.total > ctx.user.default_budget) warn.push(`⚠️ That's above your usual budget of ${rupees(ctx.user.default_budget)}.`);
     const sep = ctx.said() && !ctx.said().endsWith('\n') ? '\n\n' : ctx.said() ? '\n' : '';
@@ -244,6 +252,40 @@ export class Genie {
     if (!placed && /\b(order (has been|is|was) (placed|confirmed)|i('ve| have) placed|placed your order)\b/i.test(ctx.said())) {
       ctx.emit({ type: 'guardrail', rule: 'no_false_order_claims', message: 'Model claimed an order was placed; it was not.' });
       ctx.say('\n_(Correction: no order has been placed yet. I only place orders after you reply "yes" to the preview.)_');
+    }
+  }
+
+  /**
+   * LLM replies may name dishes that are not on any menu, or recommend one the user cannot eat.
+   * Every **bold** name is checked against the catalog in code; problems get a visible correction.
+   */
+  private guardMentions(ctx: AgentContext): void {
+    const reply = ctx.said();
+    const rules = this.services.cart.rules(ctx.user);
+    const refusing = /\b(not (suitable|safe|allowed)|contains?|can'?t|cannot|won'?t|conflicts?|allergic|isn'?t|avoid|excluded|blocked)\b/i;
+    const invented: string[] = [];
+    const unsafe: string[] = [];
+    const seen = new Set<string>();
+    for (const m of reply.matchAll(/\*\*([^*\n]{3,60})\*\*(\s*:)?/g)) {
+      if (m[2]) continue; // a label like **Price**: ₹187
+      const name = m[1]!.trim();
+      const key = name.toLowerCase();
+      if (seen.has(key) || /[₹\d:]|^(yes|no|note|total|cart|preview|eta)$/i.test(name)) continue;
+      seen.add(key);
+      const hit = this.services.catalog.lookupMention(name, ctx.user, rules);
+      if (hit.kind === 'unknown') invented.push(name);
+      if (hit.kind === 'unsafe') {
+        const line = reply.split('\n').find((l) => l.includes(m[0])) ?? '';
+        if (!refusing.test(line)) unsafe.push(`${name} (${(hit.violations ?? []).map((v) => v.message).join('; ')})`);
+      }
+    }
+    if (invented.length) {
+      ctx.emit({ type: 'guardrail', rule: 'no_invented_dishes', message: `Reply mentioned dishes not on any ${ctx.user.city} menu: ${invented.join(', ')}` });
+      ctx.say(`\n\n_(Correction: ${invented.join(', ')} ${invented.length > 1 ? "aren't" : "isn't"} on any Twiggy menu in ${ctx.user.city}. I can only order dishes that show up in search results.)_`);
+    }
+    if (unsafe.length) {
+      ctx.emit({ type: 'guardrail', rule: 'no_unsafe_recommendations', message: `Reply suggested dishes that conflict with the profile: ${unsafe.join(', ')}` });
+      ctx.say(`\n\n_(Careful: ${unsafe.join(', ')}. I won't add ${unsafe.length > 1 ? 'these' : 'it'} for you.)_`);
     }
   }
 

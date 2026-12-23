@@ -373,6 +373,31 @@ export class Catalog {
     };
   }
 
+  /**
+   * Classifies a name the assistant mentioned (e.g. a **bold** dish in an LLM reply):
+   * a real restaurant, a real dish that is safe / unsafe for these rules, or unknown (invented).
+   */
+  lookupMention(text: string, user: User, rules: Rules): { kind: 'restaurant' | 'safe' | 'unsafe' | 'unknown'; dish?: Dish; violations?: Violation[] } {
+    const clean = (x: string) => x.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const t = clean(text);
+    const inCity = [...this.restaurants.values()].filter((r) => r.city === user.city);
+    if (inCity.some((r) => { const n = clean(r.name); return t.includes(n) || n.includes(t); })) return { kind: 'restaurant' };
+    let best: Dish[] = [];
+    let bestLen = 0;
+    for (const r of inCity) {
+      for (const d of this.byRestaurant.get(r.id) ?? []) {
+        const n = clean(baseDishName(d.name));
+        if (!(t === n || t.includes(n))) continue;
+        if (n.length > bestLen) { best = [d]; bestLen = n.length; }
+        else if (n.length === bestLen) best.push(d);
+      }
+    }
+    if (!best.length) return { kind: 'unknown' };
+    const safe = best.find((d) => checkDish(d, rules).allowed);
+    if (safe) return { kind: 'safe', dish: safe };
+    return { kind: 'unsafe', dish: best[0], violations: checkDish(best[0]!, rules).violations };
+  }
+
   private anyDishNameHas(token: string): boolean {
     for (const d of this.dishes.values()) if (tokens(d.name).includes(token)) return true;
     return false;

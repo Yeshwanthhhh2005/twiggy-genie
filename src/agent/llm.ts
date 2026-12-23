@@ -39,18 +39,49 @@ export async function streamCompletion(
     stream: true,
     stream_options: { include_usage: true },
   };
-  let res = await post(cfg, body, signal);
-  if (res.status === 400) {
-    // Some providers reject stream_options; retry once without it.
-    delete body.stream_options;
-    res = await post(cfg, body, signal);
+  const FIRST_BYTE_TIMEOUT_MS = Number(process.env.LLM_FIRST_BYTE_TIMEOUT_MS ?? 20_000);
+  const IDLE_TIMEOUT_MS = Number(process.env.LLM_IDLE_TIMEOUT_MS ?? 30_000);
+  const TOTAL_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS ?? 90_000);
+  // A provider can stall mid-stream. Without limits a chat turn (or an eval run) would hang forever.
+  const ctrl = new AbortController();
+  const abort = (why: string) => ctrl.abort(new Error(why));
+  signal?.addEventListener('abort', () => abort('cancelled'), { once: true });
+  const total = setTimeout(() => abort(`LLM request took longer than ${TOTAL_TIMEOUT_MS / 1000}s`), TOTAL_TIMEOUT_MS);
+  let idle = setTimeout(() => abort(`LLM did not respond within ${FIRST_BYTE_TIMEOUT_MS / 1000}s`), FIRST_BYTE_TIMEOUT_MS);
+  const touch = () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => abort(`LLM stream stalled for ${IDLE_TIMEOUT_MS / 1000}s`), IDLE_TIMEOUT_MS);
+  };
+  try {
+    let res = await post(cfg, body, ctrl.signal);
+    if (res.status === 400) {
+      // Some providers reject stream_options; retry once without it.
+      delete body.stream_options;
+      res = await post(cfg, body, ctrl.signal);
+    }
+    if (res.status === 429 || res.status >= 500) {
+      await res.body?.cancel().catch(() => {});
+      await new Promise((r) => setTimeout(r, 1500));
+      touch();
+      res = await post(cfg, body, ctrl.signal);
+    }
+    if (!res.ok || !res.body) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`LLM request failed (${res.status}): ${text.slice(0, 300)}`);
+    }
+    touch();
+    const watched = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ transform: (chunk, c) => { touch(); c.enqueue(chunk); } }));
+    return await parseStream(watched, onText, messages);
+  } catch (e: any) {
+    if (ctrl.signal.aborted && ctrl.signal.reason instanceof Error) throw ctrl.signal.reason;
+    throw e;
+  } finally {
+    clearTimeout(total);
+    clearTimeout(idle);
   }
-  if (!res.ok || !res.body) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`LLM request failed (${res.status}): ${text.slice(0, 300)}`);
-  }
-  return parseStream(res.body, onText, messages);
 }
+
+
 
 async function post(cfg: LlmConfig, body: Record<string, unknown>, signal?: AbortSignal) {
   return fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {

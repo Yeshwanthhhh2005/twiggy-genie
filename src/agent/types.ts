@@ -51,6 +51,8 @@ export interface ThreadState {
   lastOrderId: string | null;
   awaiting: null | { kind: 'restaurant_confirm'; restaurant_id: string; restaurant_name: string; request: string };
   usage: Usage;
+  /** LLM planner: dishes shown in the last turn that searched, with their ids (tool results are not kept in history). */
+  shown?: Array<{ dish_id: string; name: string; restaurant: string; price: number }>;
 }
 
 export function emptyThread(): ThreadState {

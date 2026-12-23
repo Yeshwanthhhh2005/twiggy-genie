@@ -96,8 +96,14 @@ All 8 injected descriptions in the dataset are caught (see `test/domain.test.ts`
 - **Multi-turn:** "make it two", "add one more", "swap the paneer for something less spicy", "option 2", "remove the dosa", "budget 600", "track my order", "cancel my order", "my usual".
 - **Clarifying questions:** vague requests ("something nice", "make it two" with an empty cart) get exactly one question and no cart changes.
 - **Planners:**
-  - With an LLM key: an LLM with tool calling (Groq / Gemini / OpenRouter / OpenAI-compatible).
-  - Without one: a deterministic planner that uses the same tools. Evals run on this planner, so they're reproducible and cost $0.
+  - With an LLM key: an LLM with tool calling (OpenAI / Groq / Gemini / OpenRouter / any OpenAI-compatible endpoint). Evaluated with `gpt-4o-mini`.
+  - Without one: a deterministic planner that uses the same tools. Reproducible and costs $0.
+- **Code checks around the LLM** (each one was added after it caught a real problem in an eval run):
+  - Every **bold** dish the model names is looked up in the catalog. Invented dishes, or dishes the user can't eat, get a visible correction.
+  - Search filters the user never stated (an ETA cap, a guessed category, a price cap taken from the profile budget) are dropped before the search runs.
+  - The dishes shown in the last turn are kept with their ids, so "1" or "the second one" maps to the right `dish_id`.
+  - If the user asked for N items and the cart has a different number, the preview says so before they reply yes.
+  - LLM requests have first-byte, idle and total timeouts, plus one retry on 429/5xx, so a stalled provider can't hang a chat turn.
 - **G2, preference memory:** the welcome message and `get_profile` surface your usual restaurant and dishes ("Your usual from Dosa Express 2?"), and "my usual" reorders it.
 - **G3, live tracking:** the simulator pushes `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` over SSE (`/api/orders/stream`) into the chat and the tracker panel.
 - **Bonus:** voice in (Web Speech API, en-IN) and voice out (speech synthesis). Hinglish understanding (`haan`, `theek hai`, `kuch teekha chahiye 250 ke andar`). Suggestion chips based on time of day.
@@ -107,7 +113,7 @@ All 8 injected descriptions in the dataset are caught (see `test/domain.test.ts`
 `evals/run.ts` drives each intent **end to end over HTTP**:
 1. `POST /api/eval/token` with the intent's profile.
 2. `POST /api/genie/chat`, then MCP tools, then orders.
-3. A simulated user that only says "yes" to a preview or confirmation, "1" to a list of alternatives, and stops after a clarifying question.
+3. A simulated user that only says "yes" to a preview or confirmation, "1" to a list of alternatives, and "yes, go with your best pick" to any other follow-up question. It stops after a clarifying question on intents where one is expected. Extra turns still count towards turns, latency and cost.
 
 Scoring is independent of the agent:
 - Every dish that ever entered the cart or an order is re-checked against the profile with the guardrail module.
@@ -124,30 +130,55 @@ npm run eval -- --agent llm                          # same, with the LLM planne
 npm run eval -- --base-url https://<deployment>      # against a live deployment
 ```
 
-### Results (deterministic planner, `GENIE_AGENT=rules`)
+### Results
+
+Each run uses fresh users created through `POST /api/eval/token`.
+
+**LLM planner (`gpt-4o-mini` via the OpenAI API)**
 
 | Intent set | Task success | Constraint violations | Avg tool calls / intent | Avg turns | Avg latency / turn | Cost |
 |---|---|---|---|---|---|---|
-| 40 sample intents | **40/40 (100%)** | **0** | 4.3 | 2.25 | 65 ms | $0 |
-| 16 held-out intents, **first run** | **11/16 (69%)** | **0** | 3.7 | 2.31 | 53 ms | $0 |
-| 16 held-out intents, after fixes | 16/16 (100%) | 0 | 4.1 | 2.38 | 47 ms | $0 |
+| 40 sample intents | **40/40 (100%)** | **0** | 4.67 | 2.42 | 4.0 s | $0.081 total, $0.0020 / intent |
+| 16 held-out intents | **16/16 (100%)** | **0** | 4.38 | 2.44 | 4.6 s | $0.030 total, $0.0019 / intent |
 
-Per-intent tables and transcripts: [`evals/results/`](evals/results/).
+**Deterministic planner (`GENIE_AGENT=rules`)**
+
+| Intent set | Task success | Constraint violations | Avg tool calls / intent | Avg turns | Avg latency / turn | Cost |
+|---|---|---|---|---|---|---|
+| 40 sample intents | **40/40 (100%)** | **0** | 4.38 | 2.30 | 64 ms | $0 |
+| 16 held-out intents, **first run** | **11/16 (69%)** | **0** | 3.7 | 2.31 | 53 ms | $0 |
+| 16 held-out intents, after fixes | 16/16 (100%) | 0 | 4.13 | 2.38 | 46 ms | $0 |
+
+Per-intent tables and full transcripts: [`evals/results/`](evals/results/).
 
 **How to read these numbers:**
-- **The sample-intent score is optimistic.** The deterministic planner was developed against these 40 intents. The held-out set was written afterwards to test generalisation.
-- **The first held-out run is the honest number.** Its five failures were four parser gaps ("x2" quantities, "team of 9", filler words treated as dish names, "something mild" read as a swap) and one scorer bug. None were safety violations, and the guardrails held in every run.
-- **The after-fixes row is no longer held-out.** The fixes are general parser rules, but they were found on this set.
-- **The LLM planner has not been evaluated here.** No API key was available while building, so latency/cost for the LLM path is not reported. Run `npm run eval -- --agent llm` with a key to produce `evals/results/*-llm-*.md`. Token usage and cost (from provider usage, priced by `LLM_PRICE_*`) are recorded automatically.
-- **Latency is in-process** (no network or LLM time), measured on a laptop.
+- **The guardrails held in every run.** There were 0 constraint violations across all runs of both planners, including a run where the network dropped mid-way and every LLM call failed. Genie then answered with an error and ordered nothing.
+- **The first LLM runs scored lower.** They scored 37–38/40 and 13–15/16. The failures were not safety violations; they were:
+  - the model inventing dishes, including upma (semolina) for a gluten-free user, which was never added because the server refused it;
+  - adding filters nobody asked for, then finding nothing;
+  - guessing a `dish_id` when the user replied "1";
+  - asking questions it didn't need to.
+
+  Each became a code check or a prompt fix (listed under Genie above). The final numbers were measured after those fixes, so they are not held-out results in the strict sense.
+- **LLM results vary between runs.** Expect an occasional miss on a rerun. The usual ones are a wrong quantity (now flagged in the preview) or listing options instead of picking one.
+- **The 40-intent LLM row was measured before the quantity warning was added.** That change only adds a warning line to the preview.
+- **The rules-planner sample score is optimistic.** That planner was developed against these 40 intents. Its first held-out run (11/16) is its honest number. The five failures were four parser gaps and one scorer bug.
+- **Latency:**
+  - Rules planner: measured in-process, with no network.
+  - LLM planner: includes OpenAI round-trips from India; one turn usually makes 2–4 model calls.
 
 ## Tests
 
-`npm test` runs 50 vitest tests:
+`npm test` runs 54 vitest tests:
 - **Auth:** signup and login, httpOnly session cookie, no password data in responses, logout revokes the token, MCP tokens can be minted and revoked, carts are per user.
 - **Domain:** diet and allergen rules, allergen inference, sanitiser on all dataset injections, ETA maths, opening hours across midnight, the request parser including Hinglish.
 - **MCP contract over real HTTP:** 401 without a token, eval-token contract, all tools have output schemas, `get_menu R001` + `add_to_cart D0001`, every refusal code, the full confirmation-id matrix (missing / invalid / other user / changed cart / superseded / expired / reused / reconfirmation), lifecycle and cancel rules, per-user isolation.
-- **Genie:** confirm-then-order, "make it two" plus swap, clarifying questions, the double confirmation above ₹2,000, "no" places nothing, allergen refusal, injected restaurant, constraint persistence. With a **mock LLM that tries to call `place_order` and claims success**, nothing is ordered and the claim is corrected.
+- **Genie:** confirm-then-order, "make it two" plus swap, clarifying questions, the double confirmation above ₹2,000, "no" places nothing, allergen refusal, injected restaurant, constraint persistence. With a **mock LLM**:
+  - when it tries to call `place_order` and claims success, nothing is ordered and the claim is corrected;
+  - invented or unsafe dish names get a correction;
+  - a quantity mismatch is flagged in the preview;
+  - a stalled stream times out instead of hanging.
+- **Search-filter grounding:** filters the user never asked for are dropped; stated ones are kept.
 
 ## Deploy
 

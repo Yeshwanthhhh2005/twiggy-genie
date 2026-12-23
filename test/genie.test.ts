@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Genie } from '../src/agent/genie.js';
+import { groundSearchArgs } from '../src/agent/llmAgent.js';
 import type { Services } from '../src/services/index.js';
 import { createServices } from '../src/services/index.js';
 
@@ -153,6 +154,60 @@ describe('Genie code guardrails around the LLM', () => {
     expect((globalThis.fetch as any).mock.calls.length).toBe(0);
   });
 
+  it('invented dishes and unsafe recommendations in LLM text get a code correction', async () => {
+    process.env.LLM_API_KEY = 'test';
+    const llmGenie = new Genie(services, { agent: 'llm' });
+    const u = user({ diet: 'jain', city: 'Bengaluru', allergens: ['gluten'] });
+    fakeLlm([{ content: 'Try **Vegetable Dhokla Supreme** or **Rava Upma** — both are lovely!' }]);
+    const r = await llmGenie.turn(u.id, 'jain food, gluten free');
+    const rules = (r.events as any[]).filter((e) => e.type === 'guardrail').map((e) => e.rule);
+    expect(rules).toContain('no_invented_dishes');
+    expect(rules).toContain('no_unsafe_recommendations');
+    expect(r.reply).toMatch(/isn't on any Twiggy menu/);
+    expect(r.reply).toMatch(/Careful: Rava Upma/);
+
+    // A real, safe dish named in bold triggers nothing.
+    fakeLlm([{ content: '**Dish**: **Mysore Masala Dosa**\n**Restaurant:** Chaat Hub 1\n**Spice Level**: 4' }]);
+    const ok = await llmGenie.turn(user({ diet: 'veg', city: 'Bengaluru' }).id, 'dosa');
+    expect((ok.events as any[]).some((e) => e.type === 'guardrail')).toBe(false);
+  });
+
+  it('warns in the preview when the cart quantity differs from what the user asked for', async () => {
+    process.env.LLM_API_KEY = 'test';
+    const llmGenie = new Genie(services, { agent: 'llm' });
+    const u = user({ diet: 'veg', city: 'Bengaluru' });
+    fakeLlm([{ tool: { name: 'add_to_cart', args: { dish_id: 'D0001', quantity: 3 } } }, { content: 'Added.' }]);
+    const r = await llmGenie.turn(u.id, 'mysore masala dosa for my team of 9');
+    expect(r.reply).toMatch(/You asked for \*\*9\*\*, but the cart has \*\*3\*\*/);
+    expect((r.events as any[]).some((e) => e.type === 'guardrail' && e.rule === 'quantity_mismatch')).toBe(true);
+  });
+
+  it('a stalled LLM stream times out instead of hanging the turn', async () => {
+    process.env.LLM_API_KEY = 'test';
+    process.env.LLM_IDLE_TIMEOUT_MS = '300';
+    try {
+      const llmGenie = new Genie(services, { agent: 'llm' });
+      const u = user({ diet: 'veg', city: 'Bengaluru' });
+      globalThis.fetch = vi.fn(async (_url: any, init: any) => {
+        // Sends one chunk, then goes silent forever (until aborted).
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ choices: [{ delta: { content: 'Let me look' } }] }) + '\n\n'));
+            init?.signal?.addEventListener('abort', () => c.error(init.signal.reason));
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }) as any;
+      const t0 = Date.now();
+      const r = await llmGenie.turn(u.id, 'dosa');
+      expect(Date.now() - t0).toBeLessThan(5000);
+      expect(r.reply).toMatch(/stalled/);
+      expect(orders(u.id)).toHaveLength(0);
+    } finally {
+      delete process.env.LLM_IDLE_TIMEOUT_MS;
+    }
+  });
+
   it('cancel_order is blocked unless the user asked to cancel', async () => {
     process.env.LLM_API_KEY = 'test';
     const llmGenie = new Genie(services, { agent: 'llm' });
@@ -164,5 +219,17 @@ describe('Genie code guardrails around the LLM', () => {
     const r = await llmGenie.turn(u.id, 'where is my food?');
     expect(r.events.some((e: any) => e.type === 'guardrail' && e.rule === 'cancel_requires_user_request')).toBe(true);
     expect(services.orders.get(services.auth.getUser(u.id), o.order_id).status).not.toBe('CANCELLED');
+  });
+});
+
+describe('groundSearchArgs', () => {
+  it('drops search filters the user never asked for and keeps the stated ones', () => {
+    const a: Record<string, unknown> = { query: 'chicken biryani', category: 'main', max_price: 555, max_eta_minutes: 30 };
+    expect(groundSearchArgs(a, ['chicken biryani for my team of 9']).sort()).toEqual(['category', 'max_eta_minutes', 'max_price']);
+    expect(a).toEqual({ query: 'chicken biryani' });
+    const b: Record<string, unknown> = { spice_min: 3, max_price: 300, max_eta_minutes: 30 };
+    expect(groundSearchArgs(b, ['order something spicy under 300 that arrives in 30 minutes'])).toEqual([]);
+    const c: Record<string, unknown> = { max_price: 150 };
+    expect(groundSearchArgs(c, ['a dessert please', 'actually keep it under 150'])).toEqual([]);
   });
 });
