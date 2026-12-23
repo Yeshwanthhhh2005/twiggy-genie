@@ -1,0 +1,11 @@
+node_modules
+dist
+var
+*.db
+*.db-*
+.env
+.git
+_dataset_raw
+evals/results
+test
+scripts

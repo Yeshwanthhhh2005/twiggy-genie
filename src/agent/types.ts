@@ -1,0 +1,86 @@
+import type { User } from '../domain/types.js';
+import type { ToolRunner } from './tools.js';
+
+/** Events streamed to the Genie UI (and collected by the eval script). */
+export type GenieEvent =
+  | { type: 'meta'; agent: 'llm' | 'rules'; model?: string; thread_id: string }
+  | { type: 'text'; delta: string }
+  | { type: 'tool_call'; id: string; name: string; args: Record<string, unknown> }
+  | { type: 'tool_result'; id: string; name: string; ok: boolean; ms: number; summary: string; error?: { code: string; message: string } }
+  | { type: 'guardrail'; rule: string; message: string }
+  | { type: 'cart'; cart: any }
+  | { type: 'preview'; preview: any }
+  | { type: 'order'; order: any }
+  | { type: 'done'; usage: Usage; tool_calls: number; latency_ms: number; agent: string }
+  | { type: 'error'; message: string };
+
+export interface Usage {
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  llm_calls: number;
+}
+
+export interface Suggestion {
+  dish_id: string;
+  name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  price: number;
+  spice_level: number;
+  eta_minutes: number;
+  rating: number;
+}
+
+export interface PendingPreview {
+  confirmation_id: string;
+  total: number;
+  requires_reconfirmation: boolean;
+  high_value: boolean;
+  first_yes: boolean;
+  expires_at: string;
+}
+
+export interface ThreadState {
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  pending: PendingPreview | null;
+  suggestions: Suggestion[];
+  /** "replace": picking a suggestion swaps the current cart item; "add": cart was empty. */
+  suggestionMode: 'replace' | 'add';
+  lastQuantity: number;
+  lastOrderId: string | null;
+  awaiting: null | { kind: 'restaurant_confirm'; restaurant_id: string; restaurant_name: string; request: string };
+  usage: Usage;
+}
+
+export function emptyThread(): ThreadState {
+  return {
+    history: [],
+    pending: null,
+    suggestions: [],
+    suggestionMode: 'add',
+    lastQuantity: 1,
+    lastOrderId: null,
+    awaiting: null,
+    usage: { input_tokens: 0, output_tokens: 0, cost_usd: 0, llm_calls: 0 },
+  };
+}
+
+export interface AgentContext {
+  user: User;
+  tools: ToolRunner;
+  state: ThreadState;
+  emit: (e: GenieEvent) => void;
+  /** Streams a chunk of the assistant reply. */
+  say: (text: string) => void;
+  /** Whether the assistant has already produced any text this turn. */
+  said: () => string;
+  /** Cart at the start of the turn, for the model's context. */
+  cartSummary: string;
+}
+
+export interface Agent {
+  readonly name: 'llm' | 'rules';
+  readonly model?: string;
+  run(ctx: AgentContext, message: string): Promise<Partial<Usage> | void>;
+}

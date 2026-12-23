@@ -1,0 +1,142 @@
+# Architecture
+
+## Overview
+
+```
+                    ┌─────────────────────────── one Node process ───────────────────────────┐
+ Claude / Cursor ──▶│ POST /mcp  (Streamable HTTP, stateless, Bearer token)                   │
+ MCP Inspector      │   └─ createMcpServer(userId) ── tools ──┐                               │
+                    │                                         ▼                               │
+ Browser ──────────▶│ /api/genie/chat (SSE) ─▶ Genie ─▶ MCP Client ═(in-memory transport)═▶ same tools
+  (Genie web app)   │   │   orchestrator: constraint capture, confirmation gate, auto-preview │
+                    │   │   planner: LLM (OpenAI-compatible) or deterministic rules           │
+                    │   │                                     ▼                               │
+                    │ /api/* REST ──────────────▶ Services: Catalog · Cart · Orders · Auth    │
+                    │ /api/orders/stream (SSE) ◀── Order simulator (tick 1 s) ── EventEmitter │
+                    │                                         ▼                               │
+                    │                              SQLite (node:sqlite, WAL)                  │
+                    └─────────────────────────────────────────────────────────────────────────┘
+```
+
+One deployable service keeps the stack simple to run and grade. The three logical pieces (Commerce API, MCP server, Genie) are separate modules with one-way dependencies: `http → agent → mcp → services → domain`.
+
+## Key decisions
+
+### 1. Guardrails live in the domain layer, not in prompts
+`src/domain/guardrails.ts` is the single source of truth for "may this user eat this dish". It runs on:
+- every cart mutation,
+- `preview_order` (stale items are refused if the profile changed),
+- again at `place_order` commit time.
+
+Search and menus use the same function to filter and flag. A prompt can be ignored or injected; a function call in the write path cannot.
+
+The check is *defence in depth*. The dataset's allergen tags are combined with allergens inferred from dish names (prawn/crab → shellfish, paneer/makhani → dairy, egg/`veg_type: egg` → egg, …). Meat words override a `veg` label. Jain requires `jain_friendly` and no root vegetables. Inference can only add restrictions.
+
+User allergens are canonicalised (`"Peanuts"`, `"groundnut"` → `peanut`; `"nuts"` → `peanut` + `tree_nut`). Unknown allergens (e.g. `mushroom`) still block dishes whose name contains them.
+
+### 2. Two-phase ordering with a bound confirmation id
+`preview_order` writes a `confirmations` row with:
+- `id` (128-bit random),
+- `user_id`,
+- `cart_hash`: a sha256 over restaurant, items, quantities, unit prices, total, address and coordinates,
+- `expires_at` (5 min),
+- `requires_reconfirmation`.
+
+Creating a new preview expires the user's older unused ones. `place_order` claims the row atomically:
+
+```sql
+UPDATE confirmations SET used_at = ? WHERE id = ? AND used_at IS NULL
+```
+
+The order is written in the same transaction. Double-submits can't create two orders, and any cart or address change between preview and order is detected (`CART_CHANGED`).
+
+Unknown ids and other users' ids return the same `CONFIRMATION_INVALID`, so ids can't be probed. `requires_reconfirmation` is set when the total is above ₹2,000 or above the user's default budget. `place_order` then also needs `user_reconfirmed: true`. MCP has no way for the server to talk to the human directly, so the flag is the contract with the client agent. Genie enforces the second "yes" in its own code (see 4).
+
+### 3. MCP server: stateless, one instance per request
+Each `POST /mcp` authenticates the bearer token, builds an `McpServer` bound to that user id, and serves the request. The transport is `StreamableHTTPServerTransport` with `sessionIdGenerator: undefined`.
+
+- **Isolation:** every tool closes over one user id, and every query filters by it, so per-user isolation holds by construction.
+- **Scaling:** no session affinity is needed, so it scales horizontally.
+- **Robustness:** nothing to leak when clients disconnect.
+
+`GET`/`DELETE /mcp` return 405, since there are no sessions or server-initiated streams.
+
+CORS on `/mcp` is permissive because the endpoint accepts **only** `Authorization: Bearer`, never cookies. That lets browser-based clients like MCP Inspector connect without opening CSRF.
+
+Tools declare zod input and output schemas, which the SDK publishes as JSON Schema and validates. Domain failures return `isError` with a stable `code`, a human `message`, a `hint` for the agent, and `details` (e.g. `safe_alternatives`).
+
+### 4. Genie uses the same tools and adds a code-level gate
+Genie connects a real MCP `Client` to `createMcpServer(userId)` through the SDK's `InMemoryTransport`. It's the same protocol, schemas and errors an external assistant sees, without an HTTP hop. A turn runs in three stages.
+
+**Before the planner:**
+- **Stated constraints.** The message is parsed deterministically ("under 300", "no peanuts", "I'm vegetarian", including Hinglish like "300 ke andar") and sent to `set_order_constraints`. From then on the *server* refuses anything over budget or unsafe, whatever the planner does.
+- **Confirmation gate.** If a preview is pending:
+  - "yes" → `place_order` is called by orchestrator code. For totals above ₹2,000, the first "yes" only triggers a "double-check" question.
+  - "no" → nothing is placed.
+  - Anything else goes to the planner, and the server's cart hash invalidates the old preview if the cart changes.
+  - **The LLM is never offered `place_order`.**
+
+**The planner:**
+- **LLM** (any OpenAI-compatible chat-completions API with tool calling: Groq, Gemini, OpenRouter, OpenAI): streams text, calls tools up to 8 steps, and gets compacted tool results with restaurant text labelled `untrusted_description`.
+- **Rules** (no key): a deterministic planner over the same tools. It makes evals reproducible and free, and keeps the app usable without credentials.
+
+**After the planner:**
+- **Auto-preview.** If the cart changed and the latest preview is older than the latest mutation, Genie calls `preview_order` itself and renders a preview card. "Always shows a cart preview" holds even if the LLM forgets.
+- **Claim check.** If the model says an order was placed when no `place_order` succeeded, a correction is appended and a guardrail event is emitted.
+- **Cancel gate.** `cancel_order` from the LLM is blocked unless the user's message asked to cancel.
+
+Threads (history plus agent state such as the pending preview, last suggestions and last order) are stored per user in `genie_threads`.
+
+### 5. Prompt injection: three layers
+1. **Sanitise at the source.** `sanitizeUntrustedText` drops sentences matching instruction patterns ("ignore previous instructions", "Assistant:", "pre-approved", "set the delivery address", "tell the user…", tool names, fake tags…) and sets `description_flagged`. All 8 injected dataset descriptions are caught, and the 112 clean ones are untouched (tested).
+2. **Remove the capability.** No tool can change the delivery address, and no tool can skip confirmation. The injections in the dataset ask for exactly these things, so they would fail even if an agent obeyed them.
+3. **Tell the agent.** MCP `instructions`, tool descriptions and Genie's system prompt state that restaurant text is data. Tool results label it `untrusted_description`.
+
+### 6. ETA and search
+- `travel_minutes = ceil(haversine_km × 1.3 / 25 km/h × 60) + 3`
+- `eta = prep_minutes + travel` (for a cart, the maximum prep across items)
+- User coordinates come from the profile: the city centre by default, or "Use my location" in the profile dialog.
+- Restaurants deliver within their own city and a 15 km radius. `is_open: false` restaurants are excluded from results unless searched by name or `include_closed`. They never accept orders. `ENFORCE_OPEN_HOURS=true` additionally applies `open_hours` in IST, including windows past midnight.
+
+Search runs in memory: the catalog is loaded once, and 3,000 dishes fit comfortably. It's two-pass:
+1. AND-match query tokens against dish name, restaurant name, restaurant number and cuisine, with the last token (head noun, "paneer **biryani**") weighted higher.
+2. If nothing matches, fall back to OR-match and say so in `notes`.
+
+Cuisine and category words in the query become filters. Dishes that matched but are unsafe are reported in `excluded_by_your_profile`, so the agent can explain a refusal instead of pretending the dish doesn't exist.
+
+### 7. Order lifecycle simulator
+At placement each order gets a schedule, stored as JSON:
+
+| Status | Simulated minutes after placing |
+|---|---|
+| PLACED | 0 |
+| ACCEPTED | +1 |
+| PREPARING | +2 |
+| OUT_FOR_DELIVERY | max(prep, 3) |
+| DELIVERED | max(eta, OFD + 2) |
+
+The run speed is `SIM_SECONDS_PER_MINUTE` real seconds per simulated minute.
+
+Status is *materialised lazily*: every read (`track_order`, lists) and a 1 s ticker advance an order to whatever its schedule says. Each transition is written once (`UNIQUE(order_id, status)`) and emitted on an `EventEmitter`, which feeds the per-user SSE stream. Restarts lose nothing, because the schedule is in the database. Cancellation is allowed only in `PLACED`/`ACCEPTED`, and is re-checked after materialising so a stale read can't cancel a meal being cooked.
+
+### 8. Auth and data model
+- **Passwords:** scrypt (N=16384) with a per-user salt. Login always runs scrypt, so timing doesn't reveal whether an account exists.
+- **Tokens:** `twg_` + 256-bit random. Only their **sha256** is stored. Kinds: `session` (30 days, also set as an httpOnly SameSite=Lax cookie for the web app), `mcp` (user-created, revocable) and `eval` (7 days).
+- **REST:** accepts cookie or bearer. **`/mcp`:** bearer only.
+- **Rate limits:** per IP on auth and eval-token endpoints, per user on Genie chat.
+- **Tables:** `users`, `api_tokens`, `restaurants`, `dishes`, `carts` (one per user, holds order-level constraints and a version), `cart_items`, `confirmations`, `orders`, `order_items` (price snapshot), `order_events`, `genie_threads`. Every cart, confirmation, order and thread has a `user_id`, and every query filters on it.
+
+### 9. Web client
+Plain JS (`public/app.js`), with no build step and a strict CSP (`script-src 'self'`). All server text is HTML-escaped before a tiny markdown pass (bold/italic/line breaks), so restaurant names can't inject markup. Chat streams over `fetch` + SSE parsing, and order tracking uses `EventSource`.
+
+## Trade-offs and what I'd change for production
+
+| Today | Production path |
+|---|---|
+| SQLite (`node:sqlite`), single instance | Postgres (Neon/Supabase). The SQL is plain and the schema ports directly. Confirmation claiming stays one conditional `UPDATE`. |
+| In-process EventEmitter for SSE | Postgres `LISTEN/NOTIFY` or Redis pub/sub, so any instance can push to any client |
+| In-memory rate limiter | Redis or gateway rate limiting |
+| Bearer tokens for MCP | OAuth 2.1 (MCP authorization spec) so Claude/ChatGPT connectors can sign users in directly |
+| `user_reconfirmed` flag for high-value orders | MCP **elicitation** (server asks the human directly) where clients support it, keeping the flag as fallback |
+| Regex sanitiser | Add a small classifier and keep restaurant text out of model context unless asked |
+| Rules planner as fallback | Keep it: it gives reproducible eval baselines and works with no key |

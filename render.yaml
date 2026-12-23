@@ -1,0 +1,17 @@
+# One-click deploy on Render (Blueprint). The free plan has no persistent disk, so the SQLite
+# database resets on each deploy/restart; the catalog is re-seeded from data/ on boot.
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GENIE_AGENT
+        value: auto
+      - key: GROQ_API_KEY
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
