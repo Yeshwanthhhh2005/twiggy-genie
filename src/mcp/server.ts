@@ -209,6 +209,8 @@ const usualOut = z
     favourite_dishes: z.array(z.object({ dish_id: z.string(), name: z.string(), times_ordered: z.number() })),
     last_order_items: z.array(z.object({ dish_id: z.string(), name: z.string(), quantity: z.number() })),
     accepting_orders: z.boolean(),
+    fits_now: z.boolean().describe('False when the usual breaks the current diet/allergy rules, or the restaurant is in another city or out of range'),
+    not_offered_because: z.string().nullable(),
   })
   .nullable();
 

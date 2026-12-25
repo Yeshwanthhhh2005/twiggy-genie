@@ -311,15 +311,17 @@ export function createApp(services: Services, opts: { genie?: Genie } = {}) {
     res.json({ thread_id: t.id, history: t.state.history, pending: t.state.pending });
   }));
   api.post('/genie/chat', requireUser, rateLimit('genie', 30, 60_000, 'user'), wrap(async (req, res) => {
-    const b = z.object({ message: z.string().trim().min(1).max(2000), thread_id: z.string().max(64).optional(), stream: z.boolean().optional() }).parse(req.body);
+    // request_id: the web app sends one per message and the same one on Retry, so a retried message runs once.
+    const b = z.object({ message: z.string().trim().min(1).max(2000), thread_id: z.string().max(64).optional(), stream: z.boolean().optional(), request_id: z.string().min(8).max(64).optional() }).parse(req.body);
     const wantsStream = b.stream !== false && (req.headers.accept ?? '').includes('text/event-stream');
     if (!wantsStream) {
-      const result = await genie.turn(req.user!.id, b.message, { threadId: b.thread_id });
+      const result = await genie.turn(req.user!.id, b.message, { threadId: b.thread_id, requestId: b.request_id });
       return res.json(result);
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     await genie.turn(req.user!.id, b.message, {
       threadId: b.thread_id,
+      requestId: b.request_id,
       onEvent: (e) => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`),
     });
     res.end();
@@ -341,7 +343,10 @@ export function createApp(services: Services, opts: { genie?: Genie } = {}) {
     if (res.headersSent) return res.end();
     if (err instanceof DomainError) return res.status(err.status).json(err.toJSON());
     if (err instanceof z.ZodError) {
-      return res.status(400).json({ error: { code: 'BAD_REQUEST', message: err.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; ') } });
+      // `fields` lets the web app show each message next to its field.
+      const fields: Record<string, string> = {};
+      for (const i of err.issues) fields[String(i.path[0] ?? 'body')] ??= i.message;
+      return res.status(400).json({ error: { code: 'BAD_REQUEST', message: err.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '), fields } });
     }
     if ((err as any)?.type === 'entity.parse.failed') return res.status(400).json({ error: { code: 'BAD_REQUEST', message: 'Malformed JSON body' } });
     console.error(`[http] ${req.method} ${req.path}`, err);

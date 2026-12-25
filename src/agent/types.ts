@@ -58,6 +58,10 @@ export interface ThreadState {
   usage: Usage;
   /** LLM planner: dishes shown in the last turn that searched, with their ids (tool results are not kept in history). */
   shown?: Array<{ dish_id: string; name: string; restaurant: string; price: number; eta_minutes?: number; rating?: number; spice_level?: number }>;
+  /** A dish that couldn't go in because the cart holds another restaurant: Genie asked whether to start a new cart. */
+  newCartOffer?: { dish_id: string; quantity: number; name: string; restaurant: string; cart_restaurant: string } | null;
+  /** Recent client request ids and their replies, so a retried message is answered once, never run twice. */
+  requests?: Array<{ id: string; reply: string; extras?: GenieEvent[] }>;
 }
 
 export function emptyThread(): ThreadState {
@@ -92,6 +96,8 @@ export interface AgentContext {
   hidden?: Array<{ query: string; blocked_by: Array<{ rule: string; value: string; source: string; hidden_dishes: number }> }>;
   /** Restaurant of the (non-group) cart at the start of the turn: edits should stay on its menu. */
   cartRestaurantId?: string | null;
+  /** Rupees left for suggestions (this order's budget, else the profile's default budget), if any. */
+  budgetLeft?: number;
   /** The rules in force for this order and where each comes from (profile vs. this chat). */
   rulesSummary?: string;
   /** The user's open group order, if any: cart tools then act on it. */

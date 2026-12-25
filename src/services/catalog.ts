@@ -509,7 +509,13 @@ export class Catalog {
   findRestaurant(name: string, city: string): Restaurant | null {
     const q = normalize(name);
     const inCity = [...this.restaurants.values()].filter((r) => r.city === city);
-    return inCity.find((r) => normalize(r.name) === q) ?? inCity.find((r) => normalize(r.name).startsWith(q) || q.startsWith(normalize(r.name))) ?? null;
+    return (
+      inCity.find((r) => normalize(r.name) === q) ??
+      inCity.find((r) => normalize(r.name).startsWith(q) || q.startsWith(normalize(r.name))) ??
+      // "house 49" for "Chaat House 49" (a message parser can drop a word that is also a dish word).
+      (q.length >= 4 && /\d/.test(q) ? inCity.find((r) => normalize(r.name).endsWith(` ${q}`)) : undefined) ??
+      null
+    );
   }
 
   /**

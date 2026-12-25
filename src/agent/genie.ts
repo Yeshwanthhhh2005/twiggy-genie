@@ -4,7 +4,7 @@ import { config, llmConfig } from '../config.js';
 import { nowIso } from '../db/db.js';
 import { baseDishName } from '../domain/categories.js';
 import { normalizeAllergenList } from '../domain/guardrails.js';
-import { rupees } from '../domain/text.js';
+import { normalize, rupees } from '../domain/text.js';
 import type { User } from '../domain/types.js';
 import { createMcpServer } from '../mcp/server.js';
 import { newId } from '../services/auth.js';
@@ -12,7 +12,7 @@ import type { Services } from '../services/index.js';
 import { LlmAgent } from './llmAgent.js';
 import { checkDish } from '../domain/guardrails.js';
 import { findSafetyProblems, safetyAnswer, type DishVerdictView } from './safety.js';
-import { isAffirmative, isNegative, parseCommand, parseExplicitEdit, parseGroupCommand, parseRequest, parseRuleRemoval, previewIntent, type GroupCommand, type RuleRemoval } from './parse.js';
+import { isAffirmative, isNegative, newCartAnswer, parseCommand, parseDishReference, parseExplicitEdit, parseGroupCommand, parseRequest, parseRuleRemoval, previewIntent, type GroupCommand, type RuleRemoval } from './parse.js';
 import { RulesAgent } from './rulesAgent.js';
 import { ToolRunner } from './tools.js';
 import { emptyThread, type Agent, type AgentContext, type GenieEvent, type ThreadState, type Usage } from './types.js';
@@ -26,6 +26,9 @@ export interface TurnResult {
   usage: Usage;
   agent: string;
 }
+
+/** Messages being handled on this instance, by user and request id (a retry waits for the first try). */
+const inFlight = new Map<string, Promise<TurnResult>>();
 
 /**
  * Genie: Twiggy's own agent. It talks to the same MCP server external assistants use
@@ -79,7 +82,60 @@ export class Genie {
 
   // ------------------------------------------------------------ one turn
 
-  async turn(userId: string, message: string, opts: { threadId?: string; onEvent?: (e: GenieEvent) => void } = {}): Promise<TurnResult> {
+  /**
+   * One user message. With a requestId (the web app sends one per message, and the same one on Retry),
+   * a message that was already handled is answered from the stored reply: it never runs twice, so a
+   * retry can't add a dish again or place a second order.
+   */
+  async turn(userId: string, message: string, opts: { threadId?: string; requestId?: string; onEvent?: (e: GenieEvent) => void } = {}): Promise<TurnResult> {
+    if (!opts.requestId) return this.runTurn(userId, message, opts);
+    const key = `${userId}:${opts.requestId}`;
+    const running = inFlight.get(key);
+    if (running) await running.catch(() => {});
+    const done = await this.findRequest(userId, opts.requestId, opts.threadId);
+    if (done) return this.replay(userId, done, opts.onEvent);
+    const p = this.runTurn(userId, message, opts);
+    inFlight.set(key, p);
+    try {
+      return await p;
+    } finally {
+      inFlight.delete(key);
+    }
+  }
+
+  /** A request already handled in one of this user's recent threads. */
+  private async findRequest(userId: string, requestId: string, threadId?: string): Promise<{ threadId: string; reply: string; extras: GenieEvent[] } | null> {
+    const rows = threadId
+      ? await this.services.db.all('SELECT id, state FROM genie_threads WHERE id = ? AND user_id = ?', threadId, userId)
+      : [];
+    // A first message can fail before the client learns the new thread's id: look in the latest threads too.
+    if (!rows.length) rows.push(...(await this.services.db.all('SELECT id, state FROM genie_threads WHERE user_id = ? ORDER BY updated_at DESC LIMIT 5', userId)));
+    for (const row of rows) {
+      const st = JSON.parse(row.state) as ThreadState;
+      const hit = st.requests?.find((r) => r.id === requestId);
+      if (hit) return { threadId: row.id, reply: hit.reply, extras: hit.extras ?? [] };
+    }
+    return null;
+  }
+
+  private async replay(userId: string, done: { threadId: string; reply: string; extras: GenieEvent[] }, onEvent?: (e: GenieEvent) => void): Promise<TurnResult> {
+    const events: GenieEvent[] = [];
+    const emit = (e: GenieEvent) => {
+      events.push(e);
+      onEvent?.(e);
+    };
+    const agent = this.agentFor();
+    emit({ type: 'meta', agent: agent.name, model: agent.model, thread_id: done.threadId });
+    emit({ type: 'guardrail', rule: 'retry_deduplicated', message: 'This message was already handled, so it was not run again (nothing was added or ordered twice).' });
+    emit({ type: 'replace', text: done.reply });
+    for (const e of done.extras) emit(e);
+    emit({ type: 'cart', cart: await this.services.cart.view(await this.services.auth.getUser(userId)) });
+    const usage = { input_tokens: 0, output_tokens: 0, cost_usd: 0, llm_calls: 0 };
+    emit({ type: 'done', usage, tool_calls: 0, latency_ms: 0, agent: agent.name });
+    return { thread_id: done.threadId, reply: done.reply, events, tool_calls: 0, latency_ms: 0, usage, agent: agent.name };
+  }
+
+  private async runTurn(userId: string, message: string, opts: { threadId?: string; requestId?: string; onEvent?: (e: GenieEvent) => void }): Promise<TurnResult> {
     const t0 = performance.now();
     const events: GenieEvent[] = [];
     const emit = (e: GenieEvent) => {
@@ -120,16 +176,21 @@ export class Genie {
     const text = message.trim().slice(0, 2000);
 
     try {
-      const groupCmd = state.pending ? null : parseGroupCommand(text, !!tools.groupMode);
+      // With a preview pending, "yes"/"no" answer it; anything else may still be a group command.
+      const groupCmd = state.pending && (isAffirmative(text) || isNegative(text)) ? null : parseGroupCommand(text, !!tools.groupMode);
       if (!groupCmd) await this.applyStatedConstraints(ctx, text);
       const cartAtStart = await this.services.cart.view(user);
       ctx.cartSummary = cartSummary(cartAtStart);
       ctx.cartRestaurantId = tools.groupMode ? null : (cartAtStart.restaurant?.restaurant_id ?? null);
+      ctx.budgetLeft = tools.groupMode ? undefined : await this.services.cart.suggestionBudgetLeft(user);
       ctx.verdicts = Object.fromEntries((await this.verdicts(ctx)).map((v) => [v.dish_id, v]));
       ctx.rulesSummary = (await this.rulesSummary(user)) + (ctx.said() ? ` NOTE: the app already told the user: "${ctx.said().trim()}" Do not repeat that; go straight to the rest of the request.` : '');
       const versionBefore = (await this.services.cart.view(user)).version;
       const groupVersionBefore = tools.groupMode ? (await this.services.groups.current(user))?.version : undefined;
-      const gated = (await this.confirmationGate(ctx, text)) || (groupCmd ? (await this.groupCommand(ctx, groupCmd), true) : false);
+      // An open "start a new cart?" question is answered by this message or dropped.
+      const offer = state.newCartOffer ?? null;
+      state.newCartOffer = null;
+      const gated = (await this.confirmationGate(ctx, text)) || (await this.newCartGate(ctx, text, offer)) || (groupCmd ? (await this.groupCommand(ctx, groupCmd), true) : false);
       if (!gated && tools.groupMode) {
         const u = await agent.run(ctx, text);
         if (u) {
@@ -144,10 +205,18 @@ export class Genie {
       } else if (!gated) {
         // "replace X with Y (and add Z)" names the dishes: done in code, on the cart's menu.
         // "Which of those are okay for him?" (rules planner): answered in code from the stored allergen data.
-        const edited = (agent.name === 'llm' && (await this.explicitEdit(ctx, text))) || (agent.name === 'rules' && (await this.answerSafetyQuestion(ctx, text)));
+        // "Add it" / "the first one": resolved in code to a dish the user was shown (or Genie asks which one).
+        const edited =
+          (agent.name === 'llm' && ((await this.explicitEdit(ctx, text)) || (await this.referenceAdd(ctx, text)))) ||
+          (agent.name === 'rules' && (await this.answerSafetyQuestion(ctx, text)));
         const u = edited ? null : await agent.run(ctx, text);
         // A reply that calls an unsafe dish safe, or suggests one, is replaced (not just followed by a warning).
         const safetyReplaced = agent.name === 'llm' && !edited && (await this.guardSafety(ctx));
+        // "Not available" / "blocked by your profile" for a dish a search finds, and dishes, totals or ETA
+        // that don't match the real cart: the reply is replaced with facts from code.
+        const factsReplaced =
+          agent.name === 'llm' && !edited && !safetyReplaced && ((await this.guardAvailability(ctx, text)) || (await this.guardCartFacts(ctx, events)));
+        if (agent.name === 'llm') await this.offerNewCart(ctx, events);
         if (u) {
           turnUsage.input_tokens += u.input_tokens ?? 0;
           turnUsage.output_tokens += u.output_tokens ?? 0;
@@ -181,7 +250,7 @@ export class Genie {
           }
         }
         this.guardClaims(ctx, events);
-        if (agent.name === 'llm' && !safetyReplaced) {
+        if (agent.name === 'llm' && !safetyReplaced && !factsReplaced) {
           this.guardUnavailable(ctx);
           this.guardComparisons(ctx);
           await this.guardMentions(ctx);
@@ -191,13 +260,20 @@ export class Genie {
     } catch (e: any) {
       console.error('[genie]', e);
       emit({ type: 'error', message: e?.message ?? String(e) });
-      say(`\nSorry, something went wrong on my side (${e?.message ?? 'error'}). Please try again.`);
+      // A provider outage ("fetch failed", timeouts) gets a plain message, not the raw error.
+      const network = /fetch failed|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|network|timeout|aborted/i.test(`${e?.message} ${e?.cause?.code ?? ''}`);
+      say(network ? "\nSorry, I couldn't reach my language model just now. Please try again in a moment." : `\nSorry, something went wrong on my side (${e?.message ?? 'error'}). Please try again.`);
     } finally {
       await client.close().catch(() => {});
       await server.close().catch(() => {});
     }
 
     state.history.push({ role: 'user', content: text }, { role: 'assistant', content: reply.trim() });
+    if (opts.requestId) {
+      // Preview and order cards are kept so a replayed answer shows them too.
+      const extras = events.filter((e) => e.type === 'preview' || e.type === 'order');
+      state.requests = [...(state.requests ?? []), { id: opts.requestId, reply: reply.trim(), extras }].slice(-20);
+    }
     state.usage.input_tokens += turnUsage.input_tokens;
     state.usage.output_tokens += turnUsage.output_tokens;
     state.usage.cost_usd += turnUsage.cost_usd;
@@ -358,6 +434,202 @@ export class Genie {
     ctx.emit({ type: 'guardrail', rule: 'safety_reply_replaced', message: `Reply replaced: it ${f.problems.join('; ')}` });
     const dishes = f.referenced.length ? f.referenced : candidates.filter((c) => c.scope === 'shown');
     ctx.replaceReply(safetyAnswer(dishes.slice(0, 8), Genie.rulesText(rules), rules.allergens));
+    return true;
+  }
+
+  /**
+   * "Add it to my cart", "the first one", "option 2": the dish comes from the dishes the user was shown
+   * (their real dish_ids), never from a guessed id. If "it" could mean several dishes, Genie asks.
+   */
+  private async referenceAdd(ctx: AgentContext, text: string): Promise<boolean> {
+    const ref = parseDishReference(text);
+    const cmd = parseCommand(text);
+    if (!ref || ctx.tools.groupMode || (cmd && cmd.kind !== 'pick')) return false;
+    const shown = ctx.state.shown ?? [];
+    if (!shown.length) return false;
+    const last = ([...ctx.state.history].reverse().find((h) => h.role === 'assistant')?.content ?? '').toLowerCase();
+    // Full names first ("Pav Bhaji (Large)"), then base names ("Pav Bhaji").
+    const byFull = shown.filter((d) => last.includes(d.name.toLowerCase()));
+    const mentioned = byFull.length ? byFull : shown.filter((d) => last.includes(baseDishName(d.name).toLowerCase()));
+    const listed = shown.slice(0, Math.min(shown.length, Math.max(5, shown.filter((d) => last.includes(baseDishName(d.name).toLowerCase())).length)));
+    const ask = (lead: string) => {
+      ctx.emit({ type: 'guardrail', rule: 'reference_ambiguous', message: `"${text}" could mean more than one dish: asked which one (nothing was added).` });
+      ctx.say(`${lead}\n${listed.map((d, i) => `${i + 1}. **${d.name}** (${d.restaurant}, ${rupees(d.price)})`).join('\n')}\nReply with the number or the dish name.`);
+      return true;
+    };
+    let pick: (typeof shown)[number] | undefined;
+    if ('index' in ref) {
+      pick = ref.index === -1 ? listed[listed.length - 1] : listed[ref.index - 1];
+      if (!pick) return ask(`I showed ${listed.length} option${listed.length === 1 ? '' : 's'}, so there's no number ${ref.index}. Which one should I add?`);
+    } else {
+      const byPrice = mentioned.filter((d) => last.includes(rupees(d.price).toLowerCase()));
+      const one = shown.length === 1 ? shown : mentioned.length === 1 ? mentioned : byPrice.length === 1 ? byPrice : [];
+      if (one.length !== 1) return ask('Which one should I add?');
+      pick = one[0]!;
+    }
+    const qty = parseRequest(text).quantity ?? 1;
+    ctx.emit({ type: 'guardrail', rule: 'reference_resolved', message: `"${text}" means ${pick.name} (${pick.restaurant}, ${rupees(pick.price)}): dish_id ${pick.dish_id} from the dishes shown earlier.` });
+    const res = await ctx.tools.call('add_to_cart', { dish_id: pick.dish_id, quantity: qty });
+    if (res.ok) ctx.say(`Added **${qty}× ${pick.name}** from **${pick.restaurant}** (${rupees(pick.price * qty)}).`);
+    else if (res.error?.code === 'CART_DIFFERENT_RESTAURANT') await this.askNewCart(ctx, pick.dish_id, qty);
+    else ctx.say(`I couldn't add **${pick.name}**: ${res.error?.message}`);
+    return true;
+  }
+
+  /** The cart holds another restaurant: ask before emptying it (a "yes" next turn starts the new cart). */
+  private async askNewCart(ctx: AgentContext, dishId: string, qty: number): Promise<void> {
+    const d = this.services.catalog.dish(dishId);
+    const r = this.services.catalog.restaurant(d.restaurant_id);
+    const from = (await this.services.cart.view(ctx.user)).restaurant?.name ?? 'another restaurant';
+    ctx.state.newCartOffer = { dish_id: d.id, quantity: qty, name: d.name, restaurant: r.name, cart_restaurant: from };
+    // From now on "yes" means "start the new cart", never "place the old preview".
+    ctx.state.pending = null;
+    ctx.emit({ type: 'guardrail', rule: 'ask_before_new_cart', message: `The cart holds ${from}: asked before emptying it (nothing was changed).` });
+    const sep = ctx.said() && !ctx.said().endsWith('\n') ? '\n\n' : '';
+    ctx.say(`${sep}Your cart has items from **${from}**, and a cart holds one restaurant. Should I empty it and add **${qty > 1 ? `${qty}× ` : ''}${d.name}** from **${r.name}** (${rupees(d.price * qty)})? Reply **yes** to start a new cart, or **no** to keep your cart as it is.`);
+  }
+
+  /** LLM planner: an add the server refused because the cart holds another restaurant becomes a question to the user. */
+  private async offerNewCart(ctx: AgentContext, events: GenieEvent[]): Promise<void> {
+    if (ctx.tools.groupMode || ctx.state.newCartOffer) return;
+    const idx = events.map((e) => e.type === 'tool_result' && e.name === 'add_to_cart' && !e.ok && e.error?.code === 'CART_DIFFERENT_RESTAURANT').lastIndexOf(true);
+    if (idx < 0) return;
+    // A later add worked (e.g. the same dish from the cart's restaurant): nothing to ask.
+    if (events.slice(idx).some((e) => e.type === 'tool_result' && e.name === 'add_to_cart' && e.ok)) return;
+    const failed = events[idx] as Extract<GenieEvent, { type: 'tool_result' }>;
+    const call = events.find((e): e is Extract<GenieEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.id === failed.id);
+    const dishId = String(call?.args.dish_id ?? '');
+    try {
+      this.services.catalog.dish(dishId);
+    } catch {
+      return;
+    }
+    await this.askNewCart(ctx, dishId, Number(call?.args.quantity) || 1);
+  }
+
+  /** Answers "should I start a new cart?" in code. Returns true if this message was the answer. */
+  private async newCartGate(ctx: AgentContext, text: string, offer: ThreadState['newCartOffer']): Promise<boolean> {
+    if (!offer || ctx.tools.groupMode) return false;
+    const answer = newCartAnswer(text);
+    if (!answer) return false;
+    if (answer === 'no') {
+      ctx.say(`Okay, I kept your cart from **${offer.cart_restaurant}** as it is.`);
+    } else {
+      const res = await ctx.tools.call('add_to_cart', { dish_id: offer.dish_id, quantity: offer.quantity, replace_cart: true });
+      if (res.ok) {
+        ctx.emit({ type: 'guardrail', rule: 'new_cart_confirmed', message: `The user said yes, so the ${offer.cart_restaurant} cart was emptied for ${offer.restaurant}.` });
+        ctx.state.pending = null;
+        ctx.say(`Started a new cart: **${offer.quantity}× ${offer.name}** from **${offer.restaurant}** (${rupees(res.data.total)}). Say "checkout" when you're ready.`);
+      } else {
+        ctx.say(`I couldn't add **${offer.name}**: ${res.error?.message}. Your cart is unchanged.`);
+      }
+    }
+    ctx.emit({ type: 'cart', cart: await this.services.cart.view(ctx.user) });
+    return true;
+  }
+
+  /**
+   * The reply says a dish the user asked for is unavailable, or blocked by their profile/rules. Code
+   * searches for it; if allowed dishes match, the reply is replaced with them (and an explicit
+   * "add X from Y" is carried out).
+   */
+  private async guardAvailability(ctx: AgentContext, text: string): Promise<boolean> {
+    if (ctx.tools.groupMode || !CLAIMS_MISSING.test(ctx.said())) return false;
+    if (parseCommand(text) || isAffirmative(text) || isNegative(text)) return false;
+    const p = parseRequest(text);
+    const q = normalize(p.dishQuery ?? '').replace(DISH_FILLER, ' ').replace(/\s+/g, ' ').trim();
+    if (!q) return false;
+    const named = p.restaurantName;
+    const res = await ctx.tools.call('search_restaurants', { query: q, ...(named ? { restaurant_id: named } : {}), limit: 8 });
+    if (!res.ok) return false;
+    const toks = q.split(' ').filter((t) => t.length > 1);
+    const seen = new Set<string>();
+    const hits: Array<{ dish_id: string; name: string; price: number; restaurant: string; restaurant_id: string; eta_minutes: number; rating: number; spice_level: number }> = [];
+    for (const r of res.data.results ?? []) {
+      for (const d of r.matching_dishes ?? []) {
+        const n = ` ${normalize(d.name)} `;
+        if (seen.has(d.dish_id) || !toks.every((t) => n.includes(` ${t}`))) continue;
+        seen.add(d.dish_id);
+        hits.push({ dish_id: d.dish_id, name: d.name, price: d.price, restaurant: r.name, restaurant_id: r.restaurant_id, eta_minutes: d.eta_minutes ?? r.eta_minutes, rating: d.rating, spice_level: d.spice_level });
+      }
+    }
+    // Above the budget left, "not within your budget" is a fair answer.
+    if (ctx.budgetLeft !== undefined) hits.splice(0, hits.length, ...hits.filter((h) => h.price <= ctx.budgetLeft!));
+    if (!hits.length) return false; // nothing allowed matches: the claim may be true
+    ctx.emit({ type: 'guardrail', rule: 'availability_checked', message: `The reply said "${q}" isn't available or allowed, but a search finds ${hits.length} matching dish${hits.length === 1 ? '' : 'es'} that fit the rules: reply replaced.` });
+    const exact = hits.filter((h) => normalize(h.name) === q);
+    const cands = exact.length ? exact : hits;
+    const wantsAdd = /\b(add|order|get me|i ll have|i ll take|i want)\b/.test(normalize(text)) && !previewIntent(text).holdBack;
+    if (wantsAdd && cands.length === 1) {
+      const d = cands[0]!;
+      const qty = p.quantity ?? 1;
+      ctx.replaceReply(`I checked the menu: **${d.name}** is available at **${d.restaurant}**.`);
+      const add = await ctx.tools.call('add_to_cart', { dish_id: d.dish_id, quantity: qty });
+      if (add.ok) ctx.say(` Added **${qty}× ${d.name}** (${rupees(d.price * qty)}).`);
+      else if (add.error?.code === 'CART_DIFFERENT_RESTAURANT') await this.askNewCart(ctx, d.dish_id, qty);
+      else ctx.say(` I couldn't add it: ${add.error?.message}`);
+      return true;
+    }
+    // One version per dish and restaurant, so "the first one" maps to a real, distinct option.
+    const byKey = new Map<string, (typeof hits)[number]>();
+    for (const h of cands) byKey.set(`${h.restaurant_id}:${baseDishName(h.name).toLowerCase()}`, byKey.get(`${h.restaurant_id}:${baseDishName(h.name).toLowerCase()}`) ?? h);
+    const list = [...byKey.values()].slice(0, 4);
+    ctx.state.shown = list.map((h) => ({ dish_id: h.dish_id, name: h.name, restaurant: h.restaurant, price: h.price, eta_minutes: h.eta_minutes, rating: h.rating, spice_level: h.spice_level }));
+    ctx.replaceReply(`I checked: these fit your rules.\n${list.map((h, i) => `${i + 1}. **${h.name}**, ${h.restaurant}, ${rupees(h.price)}, ~${h.eta_minutes} min`).join('\n')}\nWant me to add one? Reply with the number.`);
+    return true;
+  }
+
+  /**
+   * Dishes, totals and ETA in the reply must match the real cart. If the reply lists dishes that aren't
+   * in it, or a total or arrival time that isn't the cart's, it is replaced with the cart from code.
+   */
+  private async guardCartFacts(ctx: AgentContext, events: GenieEvent[]): Promise<boolean> {
+    if (ctx.tools.groupMode) return false;
+    const reply = ctx.said();
+    if (!reply.trim()) return false;
+    const cartTools = ['add_to_cart', 'update_cart_item', 'clear_cart', 'preview_order', 'view_cart'];
+    const touched = events.some((e) => e.type === 'tool_result' && cartTools.includes(e.name));
+    const cart = await this.services.cart.view(ctx.user);
+    if (!touched && !cart.items.length) return false;
+    const problems: string[] = [];
+    const inCart = (name: string) => cart.items.some((i) => baseDishName(i.name).toLowerCase() === baseDishName(name).toLowerCase());
+    for (const sentence of reply.split(/(?<=[.!?])\s+|\n+/)) {
+      for (const m of sentence.matchAll(/\b(?:total|subtotal|comes? to|altogether|in all|bill)\b[^₹\n]{0,30}₹\s?([\d,]+)|₹\s?([\d,]+)\s*(?:in total|total|altogether)\b/gi)) {
+        const n = Number((m[1] ?? m[2])!.replace(/,/g, ''));
+        if (n !== cart.total && n !== cart.subtotal) problems.push(`says the total is ${rupees(n)}, but the cart total is ${rupees(cart.total)}`);
+      }
+      if (/\b(added|i'?ve put|i have put|in your cart|your cart (?:now )?(?:has|contains|includes))\b/i.test(sentence) && !/\b(not|couldn'?t|didn'?t|wasn'?t|won'?t|can'?t)\b[^.]{0,20}\badded\b/i.test(sentence)) {
+        for (const b of sentence.matchAll(/\*\*([^*\n]{3,60}?)\*\*/g)) {
+          const name = b[1]!.trim();
+          if (/[₹\d]/.test(name) && !/[a-z]{3}/i.test(name)) continue;
+          const dishName = name.replace(/^\d+\s*[×x]\s*/i, '');
+          const kind = this.services.catalog.lookupMention(dishName, ctx.user, { diet: 'nonveg', allergens: [] }).kind;
+          const isDish = kind === 'safe' || kind === 'unsafe';
+          if (isDish && !inCart(dishName)) problems.push(`says ${dishName} is in the cart, but it isn't`);
+        }
+      }
+      const eta = /\b(?:arriv\w*|deliver\w*|reach\w*|eta)\b[^.\n]{0,40}?(\d{1,3})\s*(?:[-–]|to)?\s*(\d{1,3})?\s*min/i.exec(sentence);
+      if (eta && touched && cart.eta_minutes && /\b(order|cart|it|food)\b/i.test(sentence)) {
+        const lo = Number(eta[1]);
+        const hi = eta[2] ? Number(eta[2]) : lo;
+        if (cart.eta_minutes < lo - 5 || cart.eta_minutes > hi + 5) problems.push(`says it arrives in ${eta[2] ? `${lo}-${hi}` : lo} min, but the cart's ETA is ~${cart.eta_minutes} min`);
+      }
+    }
+    if (!problems.length) return false;
+    ctx.emit({ type: 'guardrail', rule: 'cart_facts_replaced', message: `Reply replaced: it ${[...new Set(problems)].join('; ')}.` });
+    const notes: string[] = [];
+    const calls = new Map(events.filter((e) => e.type === 'tool_call').map((e: any) => [e.id, e.args]));
+    for (const e of events) {
+      if (e.type !== 'tool_result' || e.ok || e.name !== 'add_to_cart' || !e.error) continue;
+      if (['CART_DIFFERENT_RESTAURANT', 'FORBIDDEN', 'DISH_MISMATCH', 'NOT_FOUND', 'BAD_REQUEST'].includes(e.error.code)) continue;
+      let name = '';
+      try { name = this.services.catalog.dish(String((calls.get(e.id) as any)?.dish_id ?? '')).name; } catch { continue; }
+      notes.push(`I couldn't add ${name}: ${e.error.message}`);
+    }
+    const body = cart.items.length
+      ? `🛒 Your cart from **${cart.restaurant?.name}**: ${cart.items.map((i) => `${i.quantity}× **${i.name}** (${rupees(i.line_total)})`).join(', ')}. Total **${rupees(cart.total)}**${cart.eta_minutes ? `, ~${cart.eta_minutes} min` : ''}.`
+      : 'Your cart is empty right now.';
+    ctx.replaceReply([...new Set(notes)].concat(body).join('\n'));
     return true;
   }
 
@@ -553,6 +825,8 @@ export class Genie {
           args.restaurant_id = r.id;
         }
         const res = await tools.call('create_group_order', args);
+        // A solo preview from before must not be placed by a later "yes" once the group is on.
+        if (res.ok && ctx.state.pending && !ctx.state.pending.group_id) ctx.state.pending = null;
         if (!res.ok) {
           if (res.error?.code === 'CONFLICT') return ctx.say(`You already have an open group order (**${res.error.details?.group_id}**). Say "show the group order", "place the group order" or "cancel the group order".`);
           return ctx.say(`I couldn't start a group order: ${res.error?.message}`);
@@ -561,12 +835,13 @@ export class Genie {
         await this.enterGroupMode(ctx);
         return ctx.say(
           `🎉 Group order **${g.group_id}** started${g.restaurant ? ` from **${g.restaurant.name}**` : ''}${g.max_total ? ` with a ${rupees(g.max_total)} budget` : ''}. Delivery goes to your address.\n` +
-            `Share the code: friends open Twiggy and say **join ${g.group_id}** (or use *Join a group* in the cart panel). Each person adds their own food, checked against **their own** diet and allergens.\n` +
+            `Share the code: friends open Twiggy and say **join ${g.group_id}**, or type the code in the **Join** box in the Group order panel. Each person adds their own food, checked against **their own** diet and allergens.\n` +
             `Tell me what you'd like, and say **place the group order** when everyone's in.`,
         );
       }
       case 'join': {
         const res = await tools.call('join_group_order', { invite_code: cmd.code });
+        if (res.ok && ctx.state.pending && !ctx.state.pending.group_id) ctx.state.pending = null;
         if (!res.ok) return ctx.say(res.error?.code === 'NOT_FOUND' ? `I couldn't find group order ${cmd.code}. Check the code with whoever shared it.` : `I couldn't join ${cmd.code}: ${res.error?.message}`);
         const g = res.data;
         await this.enterGroupMode(ctx);
@@ -742,8 +1017,10 @@ export class Genie {
   /** Welcome card: usual order (G2) and time-of-day suggestions (bonus). */
   async welcome(userId: string) {
     const user = await this.services.auth.getUser(userId);
-    const usual = await this.services.orders.usual(user);
-    const h = new Date(Date.now() + 5.5 * 3600_000).getUTCHours();
+    // "Your usual?" only when it can be ordered as it is (same city, delivers here, fits the rules in force).
+    const found = await this.services.orders.usual(user);
+    const usual = found?.fits_now ? found : null;
+    const h =new Date(Date.now() + 5.5 * 3600_000).getUTCHours();
     const budget = user.default_budget ?? 400;
     const veg = user.diet === 'nonveg' ? '' : user.diet === 'jain' ? 'Jain ' : 'veg ';
     const byTime: string[] =
@@ -806,6 +1083,13 @@ export function falseComparisons(reply: string, shown: NonNullable<ThreadState['
   }
   return [...new Set(fixes)];
 }
+
+/** A reply saying a dish can't be had: not available, not on the menu, or blocked by the profile / a rule. */
+const CLAIMS_MISSING =
+  /\b(not available|unavailable|isn'?t available|aren'?t available|no .{0,40}available|couldn'?t find|could not find|can'?t find|don'?t have|do not have|not on (?:the|any|their) menu|none right now|not offered|doesn'?t (?:have|offer|serve)|(?:not|isn'?t|aren'?t) (?:allowed|permitted)|(?:blocked|excluded|hidden|ruled out|filtered out|restricted)\b[^.\n]{0,40}\b(?:profile|vegetarian|veg|diet|rules?|preferences?|settings?))\b/i;
+
+/** Words a dish query picks up that aren't part of a dish name. */
+const DISH_FILLER = /\b(options?|dish(?:es)?|choices?|items?|something|some|any|please|preview|cart|menu|available)\b/g;
 
 /** Words that show a reply is refusing or warning about a dish, not recommending it. */
 const REFUSING = /\b(not (suitable|safe|allowed|added)|unsafe|contains?|can'?t|cannot|couldn'?t|won'?t|conflicts?|allergic|allergy|isn'?t|avoid|excluded|blocked|hidden|removed?|replaced|swapped|instead of|restriction|rules? out|ruled out)\b/i;

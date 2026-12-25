@@ -152,7 +152,10 @@ hr { border: none; border-top: 1px solid var(--line); margin: 20px 0; }
 .code { background: #1d1b19; color: #f6f4f1; padding: 12px; border-radius: 10px; white-space: pre-wrap; word-break: break-all; }
 
 @media (max-width: 900px) {
-  .layout { grid-template-columns: 1fr; overflow-y: auto; }
+  /* minmax(0, 1fr): a long unbroken line (tool trace, code) must not widen the chat past the screen */
+  .layout { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
+  .chat, .messages, .msg.genie, .trace, .trace details, .trace summary { min-width: 0; }
+  .card .line span:last-child { text-align: right; overflow-wrap: anywhere; }
   .chat { min-height: 70vh; }
   .badges { display: none; }
   .msg { max-width: 95%; }
@@ -166,3 +169,39 @@ hr { border: none; border-top: 1px solid var(--line); margin: 20px 0; }
 .member-head { display: flex; justify-content: space-between; font-weight: 600; font-size: 0.92rem; }
 .tag { font-size: 0.7rem; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: #eef2ff; color: #3730a3; margin-left: 4px; }
 .tag.you { background: #ecfdf5; color: #065f46; }
+
+/* loading, errors, connection */
+.boot { min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 24px; text-align: center; }
+.spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--brand); border-radius: 50%; vertical-align: -1px; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+.loading { margin: 4px 0; }
+.field-error { display: block; color: var(--bad); font-size: 12px; min-height: 0; margin-top: 3px; }
+.field-error:empty { display: none; }
+input.invalid, select.invalid { border-color: var(--bad); }
+.status-ok { color: var(--ok); }
+.status-bad { color: var(--bad); }
+#cart-error:empty { display: none; }
+#cart-error { margin: 0 0 6px; min-height: 0; }
+.panel-error { color: var(--bad); font-size: 13px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.net-banner { margin: 10px 18px 0; padding: 6px 12px; border-radius: 10px; font-size: 13px; background: #fdf3f2; border: 1px solid #f1c9c4; color: var(--bad); }
+.msg.genie .retry-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.msg.genie .retry-row .muted { font-size: 12.5px; }
+
+/* spacing in the side panels: totals, then buttons that don't touch */
+.panel .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+#group .cart-total { margin-bottom: 4px; }
+#group .muted.small + .actions { margin-top: 10px; }
+
+@media (max-width: 600px) {
+  #agent-badge { display: none; }
+  .topbar { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+  .top-actions { flex-wrap: wrap; gap: 6px; width: 100%; }
+  .top-actions button { padding: 6px 10px; }
+  .layout { padding: 10px; gap: 10px; }
+  .row2 { grid-template-columns: 1fr; }
+  .composer { gap: 6px; padding: 8px; }
+  .composer input { min-width: 0; }
+  .auth-card { padding: 20px; }
+  .row-actions { flex-wrap: wrap; }
+}

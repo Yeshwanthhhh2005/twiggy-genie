@@ -188,6 +188,18 @@ export class CartService {
     return max_total - total;
   }
 
+  /**
+   * Budget left for suggestions: this order's budget if one was set in chat, else the profile's default
+   * budget. Only narrows what is suggested; adds are still limited by the order budget alone.
+   */
+  async suggestionBudgetLeft(user: User): Promise<number | undefined> {
+    const { max_total } = await this.constraints(user.id);
+    const budget = max_total ?? user.default_budget;
+    if (!budget) return undefined;
+    const total = (await this.items(user.id)).reduce((s, i) => s + i.dish.price * i.quantity, 0);
+    return budget - total;
+  }
+
   /** Keeps the best-rated version of each dish (Regular, Combo, Special... are one option). */
   private static oneVersionEach(list: Dish[]): Dish[] {
     const seen = new Set<string>();
@@ -204,7 +216,7 @@ export class CartService {
     // Alternatives from a restaurant that can't deliver here would only mislead.
     if (!this.catalog.deliversTo(r, user) || !this.catalog.acceptingOrders(r)) return [];
     const cat = dishCategory(dish.name);
-    const left = await this.budgetLeft(user);
+    const left = await this.suggestionBudgetLeft(user);
     const sorted = this.catalog
       .menuOf(r.id)
       .filter((d) => baseDishName(d.name) !== baseDishName(dish.name) && checkDish(d, rules).allowed && (left === undefined || d.price <= left))
@@ -343,7 +355,7 @@ export class CartService {
     const rules = await this.rules(user);
     const cat = dishCategory(dish.name);
     // Swapping frees this dish's share of the budget.
-    const left = await this.budgetLeft(user);
+    const left = await this.suggestionBudgetLeft(user);
     const inCart = (await this.items(user.id)).find((i) => i.dish.id === dish.id);
     const cap = left === undefined ? undefined : left + (inCart ? inCart.dish.price * inCart.quantity : 0);
     const sorted = this.catalog

@@ -31,16 +31,40 @@
   const rupees = (n) => '₹' + Math.round(n).toLocaleString('en-IN');
   const time = (iso) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
+  const OFFLINE = "Can't reach Twiggy. Check your internet connection and try again.";
+  const SERVER_DOWN = 'Twiggy had a problem on its side. Please try again in a moment.';
+  const MIN_BUDGET = 50;
+
+  /** JSON API call. Network failures and server errors become friendly messages (err.code NETWORK / SERVER). */
   async function api(path, opts = {}) {
-    const res = await fetch('/api' + path, {
-      method: opts.method || 'GET',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'same-origin',
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
-    });
+    let res;
+    try {
+      res = await fetch('/api' + path, {
+        method: opts.method || 'GET',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+      });
+    } catch {
+      throw Object.assign(new Error(OFFLINE), { code: 'NETWORK' });
+    }
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(new Error(data?.error?.message || res.statusText), { status: res.status, code: data?.error?.code });
+    if (!res.ok) {
+      const server = res.status >= 500;
+      throw Object.assign(new Error(server ? SERVER_DOWN : data?.error?.message || res.statusText), { status: res.status, code: server ? 'SERVER' : data?.error?.code, fields: data?.error?.fields, details: data?.error?.details });
+    }
     return data;
+  }
+  const isConnectionError = (e) => e?.code === 'NETWORK' || e?.code === 'SERVER';
+  const newRequestId = () => (crypto.randomUUID ? crypto.randomUUID() : `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`);
+
+  /** A short error with a Retry button inside a panel (cart, group, live order). */
+  function panelError(box, message, retry) {
+    box.innerHTML = `<div class="panel-error" role="alert"><span>${esc(message)}</span><button type="button" class="ghost">Retry</button></div>`;
+    $('button', box).addEventListener('click', () => {
+      box.innerHTML = '<p class="muted small loading"><span class="spinner" aria-hidden="true"></span> Loading…</p>';
+      retry();
+    });
   }
 
   // ------------------------------------------------------------ form widgets
@@ -79,14 +103,54 @@
   function profileFrom(form) {
     const f = new FormData(form);
     const out = { city: f.get('city'), diet: f.get('diet'), allergens: chipValues(form) };
-    const budget = Number(f.get('budget'));
-    if (budget > 0) out.budget = budget;
-    for (const k of ['name', 'email', 'password', 'address']) if (f.get(k)) out[k] = String(f.get(k));
+    // Sent as typed (even if invalid): the server checks it too, so a bad budget is never silently dropped.
+    const raw = String(f.get('budget') ?? '').trim();
+    if (raw !== '') out.budget = Number(raw);
+    for (const k of ['name', 'email', 'password', 'address']) if (f.get(k)) out[k] = String(f.get(k)).trim();
     return out;
   }
 
+  /** Checks a profile form before it is sent. Returns { field: message }. */
+  function validateProfile(form, { needAddress = false, current = null } = {}) {
+    const errors = {};
+    const rawBudget = form.budget ? String(form.budget.value).trim() : '';
+    // type=number gives '' for text like "abc"; badInput catches it.
+    if (form.budget?.validity?.badInput) errors.budget = 'Enter the budget as a number of rupees.';
+    else if (rawBudget !== '') {
+      const n = Number(rawBudget);
+      if (!Number.isInteger(n)) errors.budget = 'Enter a whole number of rupees.';
+      else if (n < MIN_BUDGET) errors.budget = `Budget must be at least ₹${MIN_BUDGET}.`;
+      else if (n > 100000) errors.budget = 'Budget can be at most ₹1,00,000.';
+    }
+    const address = form.address ? form.address.value.trim() : null;
+    if (address !== null) {
+      if ((needAddress || current) && address.length < 5) errors.address = 'Enter your delivery address (flat, street, area). Orders are delivered here.';
+      else if (current && form.city.value !== current.city && address === current.address) {
+        errors.address = `You changed your city to ${form.city.value}. Update your delivery address for ${form.city.value} before saving.`;
+      }
+    }
+    return errors;
+  }
+
+  /** Shows each message next to its field (and clears the others). */
+  function showFieldErrors(form, errors) {
+    $$('.field-error', form).forEach((el) => (el.textContent = errors[el.dataset.for] || ''));
+    $$('input, select', form).forEach((el) => {
+      const bad = !!errors[el.name];
+      el.classList.toggle('invalid', bad);
+      if (bad) el.setAttribute('aria-invalid', 'true');
+      else el.removeAttribute('aria-invalid');
+    });
+    const first = $$('input, select', form).find((el) => errors[el.name]);
+    first?.focus();
+    return Object.keys(errors).length > 0;
+  }
+  /** Field errors from a server response: zod `fields`, or details.field. */
+  const serverFieldErrors = (err) => err.fields || (err.details?.field ? { [err.details.field]: err.message } : null);
+
   // ------------------------------------------------------------ auth
   function showAuth() {
+    $('#boot').classList.add('hidden');
     $('#app').classList.add('hidden');
     $('#auth').classList.remove('hidden');
   }
@@ -97,9 +161,10 @@
       $('#auth-error').textContent = '';
     }),
   );
-  async function authSubmit(e, path, body) {
+  async function authSubmit(e, path, body, check) {
     e.preventDefault();
     $('#auth-error').textContent = '';
+    if (check && showFieldErrors(e.target, check)) return;
     const btn = e.submitter || $('button[type=submit]', e.target);
     btn.disabled = true;
     try {
@@ -108,14 +173,26 @@
       localStorage.removeItem('genie_thread');
       await enterApp(user);
     } catch (err) {
-      $('#auth-error').textContent = err.message;
+      const fields = serverFieldErrors(err);
+      if (fields && e.target.id !== 'login-form') showFieldErrors(e.target, fields);
+      $('#auth-error').textContent = fields ? 'Please fix the highlighted fields.' : err.message;
     } finally {
       btn.disabled = false;
     }
   }
   $('#login-form').addEventListener('submit', (e) => authSubmit(e, '/auth/login', Object.fromEntries(new FormData(e.target))));
-  $('#signup-form').addEventListener('submit', (e) => authSubmit(e, '/auth/signup', profileFrom(e.target)));
-  $('#demo-form').addEventListener('submit', (e) => authSubmit(e, '/auth/demo', profileFrom(e.target)));
+  $('#signup-form').addEventListener('submit', (e) => authSubmit(e, '/auth/signup', profileFrom(e.target), validateProfile(e.target, { needAddress: true })));
+  $('#demo-form').addEventListener('submit', (e) => authSubmit(e, '/auth/demo', profileFrom(e.target), validateProfile(e.target)));
+  // A field's error goes away as soon as it is edited.
+  $$('form').forEach((f) =>
+    f.addEventListener('input', (e) => {
+      const name = e.target.name;
+      if (!name) return;
+      $$(`.field-error[data-for="${name}"]`, f).forEach((el) => (el.textContent = ''));
+      e.target.classList.remove('invalid');
+      e.target.removeAttribute('aria-invalid');
+    }),
+  );
   $('#btn-logout').addEventListener('click', async () => {
     await api('/auth/logout', { method: 'POST' }).catch(() => {});
     state.sse?.close();
@@ -126,10 +203,13 @@
   // ------------------------------------------------------------ app shell
   async function enterApp(user) {
     state.user = user;
+    $('#boot').classList.add('hidden');
     $('#auth').classList.add('hidden');
     $('#app').classList.remove('hidden');
     renderBadges();
     $('#messages').innerHTML = '';
+    // Loading states until each panel's data arrives (never an empty or "No active order" flash).
+    for (const id of ['#cart', '#group', '#tracker']) $(id).innerHTML = '<p class="muted small loading"><span class="spinner" aria-hidden="true"></span> Loading…</p>';
     connectOrderStream();
     await Promise.all([refreshCart(), refreshGroup(), loadWelcome(), loadLatestOrder()]);
     if (state.threadId) await restoreThread();
@@ -148,13 +228,22 @@
   }
 
   async function loadWelcome() {
+    // The greeting bubble shows "…" while it loads.
+    const m = state.threadId ? null : newGenieMessage();
     try {
       const w = await api('/genie/welcome');
       $('#agent-badge').textContent = w.agent === 'llm' ? `LLM · ${w.model}` : 'Rules planner (no LLM key)';
-      if (!state.threadId) addGenieText(w.greeting);
+      if (m) {
+        m.text = w.greeting;
+        m.bubble.innerHTML = md(w.greeting);
+      }
       renderSuggestions(w.suggestions);
     } catch (e) {
-      console.warn(e);
+      if (e.status === 401) return showAuth();
+      if (m) retryNotice(m, `I couldn't load your welcome message. ${e.message}`, () => {
+        m.wrap.remove();
+        loadWelcome();
+      });
     }
   }
 
@@ -184,11 +273,19 @@
     state.threadId = null;
     localStorage.removeItem('genie_thread');
     $('#messages').innerHTML = '';
+    $('#cart').innerHTML = '<p class="muted small loading"><span class="spinner" aria-hidden="true"></span> Loading…</p>';
     try {
-      // Rules said in the old chat end with it; redraw the cart panel right away.
-      renderCart((await api('/genie/new-chat', { method: 'POST' })).cart);
-    } catch {
-      refreshCart();
+      // Rules said in the old chat end with it; redraw the cart panel right away. If the cart still has
+      // items, that order's rules stay (they protect it): say so instead of showing them unexplained.
+      const { cart, reset } = await api('/genie/new-chat', { method: 'POST' });
+      renderCart(cart);
+      const kept = cart.constraints?.added_in_chat;
+      if (!reset && cart.items?.length && kept && (kept.allergens.length || kept.diet)) {
+        addSystem(`Your cart still has items, so the rules for that order stay: ${esc([kept.diet ? `${kept.diet} only` : '', ...kept.allergens.map((a) => `no ${a.replace(/_/g, ' ')}`)].filter(Boolean).join(', '))}. Clear the cart to start fresh.`);
+      }
+    } catch (e) {
+      if (e.status === 401) return showAuth();
+      panelError($('#cart'), `Couldn't start a fresh cart view. ${e.message}`, refreshCart);
     }
     loadWelcome();
   });
@@ -295,33 +392,81 @@
 
   async function send(text) {
     if (state.busy) return;
-    state.busy = true;
-    $('#btn-send').disabled = true;
     $('#input').value = '';
     renderSuggestions([]);
     addUser(text);
-    const m = newGenieMessage();
+    // One id per message, reused by Retry: the server answers a repeated id from its stored reply, so a
+    // retry never adds a dish or places an order a second time.
+    await deliver(text, newRequestId(), newGenieMessage());
+  }
+
+  /** Posts one message and streams the reply into m. On a lost connection, shows a Retry button. */
+  async function deliver(text, requestId, m) {
+    if (state.busy) return;
+    state.busy = true;
+    $('#btn-send').disabled = true;
+    let finished = false;
     try {
-      const res = await fetch('/api/genie/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ message: text, thread_id: state.threadId || undefined }),
-      });
+      let res;
+      try {
+        res = await fetch('/api/genie/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ message: text, thread_id: state.threadId || undefined, request_id: requestId }),
+        });
+      } catch {
+        throw Object.assign(new Error(OFFLINE), { code: 'NETWORK' });
+      }
       if (!res.ok || !res.body) {
         const err = await res.json().catch(() => ({}));
         if (res.status === 401) return showAuth();
-        throw new Error(err?.error?.message || res.statusText);
+        if (res.status === 429) throw Object.assign(new Error('Too many messages in a short time. Wait a few seconds, then retry.'), { code: 'SERVER' });
+        throw Object.assign(new Error(res.status >= 500 ? SERVER_DOWN : err?.error?.message || res.statusText), { code: res.status >= 500 ? 'SERVER' : err?.error?.code });
       }
-      await readSse(res.body, (type, data) => onEvent(m, type, data));
+      try {
+        await readSse(res.body, (type, data) => {
+          if (type === 'done') finished = true;
+          onEvent(m, type, data);
+        });
+      } catch {
+        throw Object.assign(new Error(OFFLINE), { code: 'NETWORK' });
+      }
+      // The stream closed before Genie finished: the connection dropped part-way.
+      if (!finished) throw Object.assign(new Error('The connection dropped before Genie finished replying.'), { code: 'NETWORK' });
     } catch (err) {
-      m.bubble.innerHTML = md(`Sorry, something went wrong: ${err.message}`);
+      if (isConnectionError(err)) {
+        retryNotice(m, `${err.message} Your message may not have reached Genie.`, () => {
+          m.text = '';
+          m.bubble.innerHTML = '';
+          m.trace.innerHTML = '';
+          m.extras.innerHTML = '';
+          m.meta.textContent = '';
+          deliver(text, requestId, m);
+        });
+      } else {
+        m.bubble.innerHTML = md(`Sorry, I couldn't send that: ${err.message}`);
+      }
     } finally {
       state.busy = false;
       $('#btn-send').disabled = false;
       $('#input').focus();
-      if (state.speak && m.text) speak(m.text);
+      if (state.speak && finished && m.text) speak(m.text);
     }
+  }
+
+  /** A friendly error in a Genie bubble with a Retry button. */
+  function retryNotice(m, message, retry) {
+    m.bubble.innerHTML = `${m.text ? md(m.text) + '<br><br>' : ''}<span class="status-bad">⚠️ ${esc(message)}</span>`;
+    const row = document.createElement('div');
+    row.className = 'retry-row';
+    row.innerHTML = `<button type="button" class="primary">Retry</button><span class="muted">Safe to retry: nothing will be added or ordered twice.</span>`;
+    $('button', row).addEventListener('click', () => {
+      row.remove();
+      retry();
+    });
+    m.extras.appendChild(row);
+    scroll();
   }
 
   async function readSse(body, onMsg) {
@@ -409,14 +554,19 @@
     try {
       renderCart(await api('/cart'));
     } catch (e) {
-      if (e.status === 401) showAuth();
+      if (e.status === 401) return showAuth();
+      panelError($('#cart'), `Couldn't load your cart. ${e.message}`, refreshCart);
     }
+  }
+  function cartError(message) {
+    $('#cart-error').textContent = message ? `⚠️ ${message}` : '';
   }
   function renderCart(cart) {
     const box = $('#cart');
+    cartError('');
     const chat = cart?.constraints?.added_in_chat;
     const chatRules = chat && (chat.allergens.length || chat.diet)
-      ? `<div class="muted small">Added in this chat for this order: ${esc([chat.diet ? `${chat.diet} only` : '', ...chat.allergens.map((a) => `no ${a.replace(/_/g, ' ')}`)].filter(Boolean).join(', '))}</div>`
+      ? `<div class="muted small">Added in chat for this order: ${esc([chat.diet ? `${chat.diet} only` : '', ...chat.allergens.map((a) => `no ${a.replace(/_/g, ' ')}`)].filter(Boolean).join(', '))}</div>`
       : '';
     if (!cart || !cart.items?.length) {
       box.innerHTML = '<p class="muted">Your cart is empty. Ask Genie for something tasty.</p>' + chatRules;
@@ -439,15 +589,29 @@
       `<p class="muted small">Ask Genie to “place order” to get a preview.</p>`;
     $$('button[data-dish]', box).forEach((b) =>
       b.addEventListener('click', async () => {
+        $$('button[data-dish]', box).forEach((x) => (x.disabled = true));
         try {
           renderCart(await api('/cart/items/' + encodeURIComponent(b.dataset.dish), { method: 'PATCH', body: { quantity: Number(b.dataset.q) } }));
         } catch (err) {
-          addSystem(esc(err.message));
+          if (err.status === 401) return showAuth();
+          $$('button[data-dish]', box).forEach((x) => (x.disabled = false));
+          cartError(`Couldn't change the cart: ${err.message}`);
         }
       }),
     );
   }
-  $('#btn-clear-cart').addEventListener('click', async () => renderCart(await api('/cart', { method: 'DELETE' })));
+  $('#btn-clear-cart').addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    try {
+      renderCart(await api('/cart', { method: 'DELETE' }));
+    } catch (err) {
+      if (err.status === 401) return showAuth();
+      cartError(`Couldn't clear the cart: ${err.message}`);
+    } finally {
+      b.disabled = false;
+    }
+  });
 
   // ------------------------------------------------------------ group order panel
   // Actions go through Genie as chat messages, so they show up in the conversation and trace.
@@ -456,8 +620,23 @@
       const { group } = await api('/groups/current');
       renderGroup(group);
     } catch (e) {
-      if (e.status === 401) showAuth();
+      if (e.status === 401) return showAuth();
+      panelError($('#group'), `Couldn't load group orders. ${e.message}`, refreshGroup);
     }
+  }
+  /** Copies text; falls back to a hidden textarea where the Clipboard API isn't available (e.g. plain http). */
+  async function copyText(text) {
+    if (navigator.clipboard?.writeText && window.isSecureContext) return navigator.clipboard.writeText(text);
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if (!ok) throw new Error('copy failed');
   }
   function renderGroup(g) {
     const box = $('#group');
@@ -479,6 +658,7 @@
     }
     box.innerHTML =
       `<div class="group-code"><b>${esc(g.invite_code)}</b><button type="button" class="link" id="btn-group-copy">Copy code</button></div>` +
+      `<div id="group-copy-status" class="small" role="status"></div>` +
       `<div class="muted small">${g.restaurant ? esc(g.restaurant.name) : 'Restaurant: set by the first dish'}${g.eta_minutes ? ` · ~${esc(g.eta_minutes)} min` : ''} · to ${esc(g.delivery_address)}</div>` +
       g.members
         .map(
@@ -507,14 +687,27 @@
         ? `<button type="button" class="primary" data-gsay="place the group order">Review &amp; place</button><button type="button" class="ghost" data-gsay="cancel the group order">Cancel group</button>`
         : `<button type="button" class="ghost" data-gsay="leave the group">Leave group</button>`) +
       `</div>`;
-    $('#btn-group-copy').addEventListener('click', () => navigator.clipboard?.writeText(g.invite_code));
+    $('#btn-group-copy').addEventListener('click', async () => {
+      const status = $('#group-copy-status');
+      try {
+        await copyText(g.invite_code);
+        status.className = 'small status-ok';
+        status.textContent = `Copied ${g.invite_code}. Share it with your friends.`;
+      } catch {
+        status.className = 'small status-bad';
+        status.textContent = `Couldn't copy automatically. Select the code ${g.invite_code} and copy it yourself.`;
+      }
+      clearTimeout(state.copyTimer);
+      state.copyTimer = setTimeout(() => status && (status.textContent = ''), 4000);
+    });
     $$('button[data-gsay]', box).forEach((b) => b.addEventListener('click', () => send(b.dataset.gsay)));
     $$('button[data-gdish]', box).forEach((b) =>
       b.addEventListener('click', async () => {
         try {
           renderGroup(await api(`/groups/${encodeURIComponent(g.group_id)}/items/${encodeURIComponent(b.dataset.gdish)}`, { method: 'PATCH', body: { quantity: Number(b.dataset.q) } }));
         } catch (err) {
-          addSystem(esc(err.message));
+          if (err.status === 401) return showAuth();
+          addSystem(`⚠️ Couldn't change your group items: ${esc(err.message)}`);
         }
       }),
     );
@@ -535,8 +728,10 @@
     try {
       const { orders } = await api('/orders?limit=1');
       if (orders[0]) renderTracker(orders[0]);
-    } catch {
-      /* ignore */
+      else $('#tracker').innerHTML = '<p class="muted">No active order.</p>';
+    } catch (e) {
+      if (e.status === 401) return showAuth();
+      panelError($('#tracker'), `Couldn't load your orders. ${e.message}`, loadLatestOrder);
     }
   }
   function renderTracker(o) {
@@ -584,37 +779,71 @@
     f.budget.value = u.default_budget ?? '';
     setChips(f, u.allergens);
     $('#mcp-url').textContent = location.origin + '/mcp';
-    $('#profile-msg').textContent = '';
+    profileMsg('');
+    showFieldErrors(f, {});
     dlg.showModal();
+    f.name.focus();
+  });
+  function profileMsg(text, kind = '') {
+    const el = $('#profile-msg');
+    el.textContent = text;
+    el.className = `small ${kind === 'ok' ? 'status-ok' : kind === 'bad' ? 'status-bad' : 'muted'}`;
+  }
+  // Editing anything after "Saved" clears it, so it never describes values that weren't saved.
+  ['input', 'change'].forEach((ev) => $('#profile-form').addEventListener(ev, () => $('#profile-msg').classList.contains('status-ok') && profileMsg('')));
+  $('.allergen-chips', $('#profile-form')).addEventListener('click', () => $('#profile-msg').classList.contains('status-ok') && profileMsg(''));
+  // Changing city: the address has to change with it.
+  $('#profile-form').city.addEventListener('change', (e) => {
+    const f = e.target.form;
+    const err = validateProfile(f, { current: state.user }).address;
+    $('.field-error[data-for="address"]', f).textContent = err || '';
+    f.address.classList.toggle('invalid', !!err);
+    if (err) f.address.focus();
   });
   let pickedLocation = null;
   $('#btn-locate').addEventListener('click', () => {
-    if (!navigator.geolocation) return ($('#profile-msg').textContent = 'Location is not available in this browser.');
+    if (!navigator.geolocation) return profileMsg('Location is not available in this browser.', 'bad');
     navigator.geolocation.getCurrentPosition(
       (p) => {
         pickedLocation = { lat: p.coords.latitude, lng: p.coords.longitude };
-        $('#profile-msg').textContent = `Location set (${pickedLocation.lat.toFixed(4)}, ${pickedLocation.lng.toFixed(4)}). Save to apply.`;
+        profileMsg(`Location set (${pickedLocation.lat.toFixed(4)}, ${pickedLocation.lng.toFixed(4)}). Save to apply.`);
       },
-      () => ($('#profile-msg').textContent = 'Could not get your location.'),
+      () => profileMsg('Could not get your location.', 'bad'),
     );
   });
-  $('#btn-save-profile').addEventListener('click', async () => {
+  $('#btn-save-profile').addEventListener('click', async (e) => {
     const f = $('#profile-form');
+    profileMsg('');
+    if (showFieldErrors(f, validateProfile(f, { current: state.user }))) return profileMsg('Not saved: fix the highlighted fields.', 'bad');
     const body = profileFrom(f);
-    if (!f.budget.value) body.budget = null;
+    if (String(f.budget.value).trim() === '') body.budget = null;
     if (pickedLocation) Object.assign(body, pickedLocation);
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    profileMsg('Saving…');
     try {
       const { user } = await api('/me', { method: 'PATCH', body });
       state.user = user;
+      pickedLocation = null;
       renderBadges();
       refreshCart();
-      $('#profile-msg').textContent = 'Saved. Genie will use your new profile right away.';
+      profileMsg('Saved. Genie will use your new profile right away.', 'ok');
     } catch (err) {
-      $('#profile-msg').textContent = err.message;
+      if (err.status === 401) return showAuth();
+      const fields = serverFieldErrors(err);
+      if (fields) showFieldErrors(f, fields);
+      profileMsg(`Not saved: ${fields ? 'fix the highlighted fields.' : err.message}`, 'bad');
+    } finally {
+      btn.disabled = false;
     }
   });
   $('#btn-mcp-token').addEventListener('click', async () => {
-    const { token } = await api('/me/mcp-tokens', { method: 'POST', body: { label: 'From profile page' } });
+    let token;
+    try {
+      ({ token } = await api('/me/mcp-tokens', { method: 'POST', body: { label: 'From profile page' } }));
+    } catch (err) {
+      return profileMsg(`Couldn't create a token: ${err.message}`, 'bad');
+    }
     const url = location.origin + '/mcp';
     const pre = $('#mcp-config');
     pre.classList.remove('hidden');
@@ -664,9 +893,27 @@
     speechSynthesis.speak(u);
   }
 
+  // ------------------------------------------------------------ connection banner
+  const netBanner = () => $('#net-banner').classList.toggle('hidden', navigator.onLine !== false);
+  window.addEventListener('online', netBanner);
+  window.addEventListener('offline', netBanner);
+  netBanner();
+
   // ------------------------------------------------------------ boot
   fillSelects();
-  api('/me')
-    .then(({ user }) => enterApp(user))
-    .catch(() => showAuth());
+  function boot() {
+    $('#boot').classList.remove('hidden');
+    $('#btn-boot-retry').classList.add('hidden');
+    $('#boot-msg').innerHTML = '<span class="spinner" aria-hidden="true"></span> Loading Twiggy…';
+    api('/me')
+      .then(({ user }) => enterApp(user))
+      .catch((e) => {
+        // Signed out goes to the login page; a lost connection gets a message and Retry, not a login form.
+        if (!isConnectionError(e)) return showAuth();
+        $('#boot-msg').textContent = e.message;
+        $('#btn-boot-retry').classList.remove('hidden');
+      });
+  }
+  $('#btn-boot-retry').addEventListener('click', boot);
+  boot();
 })();

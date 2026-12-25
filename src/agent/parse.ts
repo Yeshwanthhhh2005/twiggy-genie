@@ -264,6 +264,43 @@ export function isNegative(text: string): boolean {
   return NO.test(normalize(text));
 }
 
+/** The user clearly asked to empty the cart in this message. */
+export function asksToClearCart(text: string): boolean {
+  return /\b(clear|empty|reset|wipe)\b.*\b(cart|it|everything|all)\b|\bremove (?:everything|all(?: items)?)\b|\bstart (?:over|again|fresh)\b|\bnew cart\b/.test(normalize(text));
+}
+
+/** The user clearly asked to start a new cart (from another restaurant) in this message. */
+export function asksForNewCart(text: string): boolean {
+  return /\b(?:start|open|begin|make)\s+(?:a\s+)?(?:new|fresh)\s+cart\b|\bnew cart\b|\b(?:clear|empty|replace|reset)\s+(?:the\s+|my\s+)?cart\b|\bstart (?:over|fresh)\b/.test(normalize(text));
+}
+
+/** Reply to "should I start a new cart?": yes / no / neither. */
+export function newCartAnswer(text: string): 'yes' | 'no' | null {
+  const t = normalize(text);
+  if (isNegative(text) || /^(?:no|nope|nah|nahi|keep|don t|dont|leave)\b/.test(t)) return 'no';
+  if (isAffirmative(text) || asksForNewCart(text) || /^(?:yes|yeah|yep|ok|okay|sure|haan|go ahead|do it)\b/.test(t)) return 'yes';
+  return null;
+}
+
+/** Non-food words that a dish query picks up from "add it to my cart and show me the preview". */
+const REFERENCE_FILLER = /\b(add|it|its|that|this|them|these|those|one|ones|the|a|an|to|my|in|into|cart|and|then|also|show|me|see|order|preview|checkout|check|out|please|pls|now|first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th|option|options|number|no|dish|item|for|i|ll|will|take|want|get|put|of|too|as|well|place|review)\b/g;
+
+/**
+ * "Add it", "the first one", "option 2", "number 3": a reference to a dish shown earlier, with no dish
+ * named. Returns the 1-based index (-1 = last), 'it' for a pronoun, or null when the message names
+ * something else (then it's not just a reference).
+ */
+export function parseDishReference(text: string): { index: number } | { pronoun: true } | null {
+  const t = normalize(text);
+  if (!/\b(add|order|get|take|want|put|have)\b/.test(t)) return null;
+  if (t.replace(REFERENCE_FILLER, ' ').replace(/\d+/g, ' ').trim()) return null; // names a dish (or something else)
+  let m: RegExpExecArray | null;
+  if ((m = /\b(first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th)\b/.exec(t))) return { index: { fifth: 5, '5th': 5 }[m[1]!] ?? ORDINALS[m[1]!]! };
+  if ((m = /\b(?:option|number|no)\s*([1-9])\b/.exec(t))) return { index: Number(m[1]) };
+  if (/\b(it|that|this|that one|this one)\b/.test(t)) return { pronoun: true };
+  return null;
+}
+
 // --------------------------------------------------------------- edits & commands
 
 export type Command =

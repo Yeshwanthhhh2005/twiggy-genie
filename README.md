@@ -20,7 +20,7 @@ Three pieces, one Node/TypeScript service:
 ```bash
 npm install
 npm run dev            # http://localhost:3000  (embedded Postgres in ./var/pgdata, no setup)
-npm test               # 93 tests: guardrails, auth, MCP contract over HTTP, Genie conversations, group orders
+npm test               # 117 tests: guardrails, auth, MCP contract over HTTP, Genie conversations, group orders
 npm run eval           # end-to-end eval over the sample intents (see Evals)
 ```
 
@@ -100,6 +100,8 @@ All 8 injected descriptions in the dataset are caught (see `test/domain.test.ts`
 ## Genie
 
 - **Streaming** (SSE): text deltas, `tool_call` / `tool_result` trace rows with timings, guardrail notices, a live cart panel, preview cards with **Yes / Not yet** buttons, and order cards.
+- **Connection and loading.** Loading states until data arrives; a lost connection shows a plain message with a **Retry** button (safe: the server never runs one message twice); an offline banner; errors next to the field or in the panel when saving the profile or changing the cart fails.
+- **Profile and sign-up checks.** Budgets must be at least ₹50 (checked in the form and on the server); changing city asks for a new delivery address; sign-up needs a delivery address.
 - **Multi-turn:** "make it two", "add one more", "swap the paneer for something less spicy", "option 2", "remove the dosa", "budget 600", "track my order", "cancel my order", "my usual".
 - **Clarifying questions:** vague requests ("something nice", "make it two" with an empty cart) get exactly one question and no cart changes.
 - **Planners:**

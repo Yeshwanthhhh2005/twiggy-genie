@@ -3,7 +3,7 @@ import { config } from '../config.js';
 import { baseDishName } from '../domain/categories.js';
 import { normalize, rupees } from '../domain/text.js';
 import { streamCompletion, toToolSpec, type ChatMessage, type ToolSpec } from './llm.js';
-import { isAffirmative, isNegative, mentionsCancel, parseCommand, parseRequest } from './parse.js';
+import { asksForNewCart, asksToClearCart, isAffirmative, isNegative, mentionsCancel, parseCommand, parseRequest } from './parse.js';
 import { verdictLabel } from './safety.js';
 import { mealOfDay } from './rulesAgent.js';
 import type { Agent, AgentContext, ThreadState, Usage } from './types.js';
@@ -65,9 +65,10 @@ ${ctx.group ? `- GROUP ORDER ${ctx.group.group_id}: the user is ${ctx.group.is_h
 - Cart: ${ctx.cartSummary}
 - Awaiting confirmation of a preview: ${s.pending ? `yes, ${rupees(s.pending.total)} (the app handles the yes/no)` : 'no'}
 - Last order id: ${s.lastOrderId ?? 'none'}
-- Dishes from your last search/menu (numbered as you most likely listed them; use THESE dish_ids when the user picks one, e.g. "1" or "the second one"):
+- Dishes from your last search/menu, numbered as you most likely listed them. When the user picks one ("the second one", "2", "add it"), pass its dish_id (like D1213), never the number itself:
 ${s.shown?.length ? s.shown.map((d, i) => `  ${i + 1}. ${d.name} (${d.restaurant}, ${rupees(d.price)}) dish_id=${d.dish_id}${ctx.verdicts?.[d.dish_id] ? ` -> ${verdictLabel(ctx.verdicts[d.dish_id]!)}` : ''}`).join('\n') : '  none'}
-Never guess a dish_id. Use one from a tool result or the list above; otherwise search again.
+Never guess a dish_id. Use one from a tool result or the list above; otherwise search again. If it is unclear which dish the user means, ask.
+Never add a dish the user didn't ask for, never add the same dish from several restaurants, and never call clear_cart or use replace_cart unless the user asked for it in this message: if the cart holds another restaurant, ask first.
 SAFETY IS DECIDED BY CODE, NOT BY YOU: the SAFE / NOT SAFE / ALLERGEN INFO UNKNOWN labels above (and allowed_for_you in tool results) come from the stored allergen data and the current rules. When the user asks whether dishes are okay, answer with exactly those labels and their reasons. Never call a NOT SAFE or UNKNOWN dish safe, nut-free, dairy-free etc., and never judge it from the dish name. A reply that gets this wrong is replaced by the app.
 Never say a dish is not available unless you searched for it in this turn.`;
 }
@@ -156,7 +157,34 @@ export function compactForLlm(name: string, data: any): unknown {
   }
 }
 
-const UNAVAILABLE = /\b(not available|unavailable|isn'?t available|aren'?t available|no .{0,50}available|couldn'?t find|could not find|don'?t have|do not have|not on (?:the|any) menu|none right now|not offered|doesn'?t (?:have|offer|serve))\b/i;
+/**
+ * Drops dishes priced above the budget left from a compacted search result, with a note naming the
+ * ones that match the query, so the model says "that's above your budget" instead of offering them.
+ */
+export function capToBudget(body: any, left: number, query: string): void {
+  const toks = normalize(query).split(' ').filter((t) => t.length > 2);
+  const over: Array<{ name: string; price: number; restaurant: string }> = [];
+  const keep = (block: any) => {
+    if (!block?.dishes) return block;
+    const fit = block.dishes.filter((d: any) => d.price <= left);
+    for (const d of block.dishes) if (d.price > left) over.push({ name: d.name, price: d.price, restaurant: block.name });
+    return { ...block, dishes: fit };
+  };
+  if (Array.isArray(body.results)) body.results = body.results.map(keep).filter((r: any) => r.dishes.length);
+  for (const k of ['from_named_restaurant', 'from_your_cart_restaurant']) if (body[k]) body[k] = keep(body[k]);
+  if (!over.length) return;
+  const asked = over.filter((d) => toks.length && toks.every((t) => normalize(d.name).includes(t))).slice(0, 3);
+  body.notes = [
+    ...(body.notes ?? []),
+    `${over.length} dish${over.length === 1 ? '' : 'es'} above the ${rupees(left)} left in the budget ${over.length === 1 ? 'is' : 'are'} not shown. Never offer a dish above it.` +
+      (asked.length ? ` What the user asked for exists only above the budget: ${asked.map((d) => `${d.name} (${d.restaurant}, ${rupees(d.price)})`).join(', ')}. Say so plainly.` : ''),
+  ];
+}
+
+const UNAVAILABLE = /\b(not available|unavailable|isn'?t available|aren'?t available|no .{0,50}available|couldn'?t find|could not find|can'?t find|don'?t have|do not have|not on (?:the|any|their) menu|none right now|not offered|doesn'?t (?:have|offer|serve)|(?:not|isn'?t|aren'?t) (?:allowed|permitted)|(?:blocked|excluded|hidden|ruled out|restricted)\b[^.\n]{0,40}\b(?:profile|vegetarian|veg|diet|rules?))\b/i;
+
+/** Real dish ids look like D0001. Anything else ("1", "2", a name) is a guess. */
+const DISH_ID = /^D\d{3,6}$/i;
 
 /**
  * The user named a dish (and maybe a restaurant): make sure add_to_cart gets THAT dish. Models
@@ -229,6 +257,9 @@ export class LlmAgent implements Agent {
     let searched = false;
     let nudged = false;
     const added = new Set<string>();
+    const addedNames = new Map<string, { id: string; qty: number }>(); // base dish name -> what was added this turn
+    // Names of dishes seen this turn or earlier, by id (to spot the same dish added twice).
+    const nameOf = (id: string) => [...(shown ?? []), ...(ctx.state.shown ?? [])].find((d) => d.dish_id === id.toUpperCase())?.name;
 
     for (let step = 0; step < MAX_STEPS; step++) {
       const before = ctx.said();
@@ -274,7 +305,33 @@ export class LlmAgent implements Agent {
             if (meal === 'lunch' || meal === 'dinner') args.meal = meal;
           }
           let note: string | undefined;
+          const refuse = (rule: string, code: string, msg: string) => {
+            ctx.emit({ type: 'guardrail', rule, message: msg });
+            messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: { code, message: msg } }) });
+          };
+          if (call.name === 'clear_cart' && !ctx.tools.groupMode && !asksToClearCart(message)) {
+            refuse('no_unasked_cart_clear', 'FORBIDDEN', 'Blocked clear_cart: the user did not ask to empty the cart. Ask them first.');
+            continue;
+          }
+          if ((call.name === 'add_to_cart' || call.name === 'update_cart_item') && !ctx.tools.groupMode) {
+            // "1" / "2" are positions in the list the user saw, not dish ids.
+            const raw = String(args.dish_id ?? '').trim();
+            if (!DISH_ID.test(raw)) {
+              const pos = /^\d{1,2}$/.test(raw) ? (ctx.state.shown ?? [])[Number(raw) - 1] : undefined;
+              if (!pos) {
+                refuse('dish_id_checked', 'INVALID_DISH_ID', `"${raw}" is not a dish_id. Use a dish_id from the tool results or the numbered list (like D1213), or ask the user which dish they mean.`);
+                continue;
+              }
+              args.dish_id = pos.dish_id;
+              note = `"${raw}" is a list position: used dish_id ${pos.dish_id} (${pos.name}, ${pos.restaurant}).`;
+              ctx.emit({ type: 'guardrail', rule: 'dish_id_checked', message: note });
+            }
+          }
           if (call.name === 'add_to_cart' && !ctx.tools.groupMode) {
+            if (args.replace_cart && !asksForNewCart(message)) {
+              delete args.replace_cart; // emptying another restaurant's cart needs the user's yes first
+              ctx.emit({ type: 'guardrail', rule: 'no_unasked_cart_replace', message: 'replace_cart dropped: the user did not ask to empty the cart. If it holds another restaurant, Genie asks first.' });
+            }
             const check = await checkAddTarget(ctx, args, message, lastReply, added);
             if (check.error) {
               ctx.emit({ type: 'guardrail', rule: 'dish_id_checked', message: check.error });
@@ -286,10 +343,27 @@ export class LlmAgent implements Agent {
               note = check.note;
               ctx.emit({ type: 'guardrail', rule: 'dish_id_checked', message: check.note! });
             }
+            // One dish asked for means one dish added: not the same dish again from another restaurant or in another version.
+            // ...and no more of it than the user asked for ("pav bhaji" is one; "2 pav bhaji" is two).
+            const base = baseDishName(nameOf(String(args.dish_id)) ?? '').toLowerCase();
+            const prev = base ? addedNames.get(base) : undefined;
+            const qty = Number(args.quantity) || 1;
+            if (prev && (prev.id !== String(args.dish_id).toUpperCase() || prev.qty + qty > (asked.quantity ?? 1))) {
+              refuse('no_repeat_add', 'FORBIDDEN', `Already added ${prev.qty}× ${base} this turn, which is what the user asked for. Don't add it again, from another restaurant or in another version, unless the user asks.`);
+              continue;
+            }
           }
           if (call.name === 'search_restaurants' || call.name === 'get_menu') searched = true;
           const out = await ctx.tools.call(call.name, args);
-          if (out.ok && call.name === 'add_to_cart') added.add(String(args.dish_id).toUpperCase());
+          if (out.ok && call.name === 'add_to_cart') {
+            const id = String(args.dish_id).toUpperCase();
+            added.add(id);
+            const nm = nameOf(id) ?? out.data?.items?.find((i: any) => i.dish_id === id)?.name;
+            if (nm) {
+              const key = baseDishName(nm).toLowerCase();
+              addedNames.set(key, { id, qty: (addedNames.get(key)?.qty ?? 0) + (Number(args.quantity) || 1) });
+            }
+          }
           const body: any = out.ok ? compactForLlm(call.name, out.data) : { error: out.error };
           if (note) body.note = note;
           // Dish + restaurant together: matches from the restaurant the user named (or the cart's) come first.
@@ -303,6 +377,8 @@ export class LlmAgent implements Agent {
               else body.from_your_cart_restaurant = { ...block, note: 'Your cart is from this restaurant; add from here unless the user asks for another place.' };
             }
           }
+          // Options above the budget left are not offered: the model only sees what fits (and is told what was left out).
+          if (out.ok && call.name === 'search_restaurants' && ctx.budgetLeft !== undefined && !ctx.tools.groupMode) capToBudget(body, ctx.budgetLeft, String(args.query ?? ''));
           if (out.ok && (call.name === 'search_restaurants' || call.name === 'get_menu')) shown = shownDishes(body);
           // Remember searches where a rule hid every exact match: the reply must not call them unavailable.
           if (out.ok && call.name === 'search_restaurants' && out.data.blocked_by?.length && (!out.data.results.length || out.data.notes.some((n: string) => n.includes('hidden by the rules')))) {

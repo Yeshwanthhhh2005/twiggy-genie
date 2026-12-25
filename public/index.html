@@ -8,6 +8,13 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <!-- ============ Loading (until we know whether you're signed in) ============ -->
+  <section id="boot" class="boot" aria-live="polite">
+    <div class="brand big"><span class="logo">T</span><div><b>Twiggy</b><small>Genie, your food ordering assistant</small></div></div>
+    <p id="boot-msg" class="muted"><span class="spinner" aria-hidden="true"></span> Loading Twiggy…</p>
+    <button id="btn-boot-retry" class="primary hidden" type="button">Retry</button>
+  </section>
+
   <!-- ============ Auth ============ -->
   <section id="auth" class="auth hidden" aria-label="Sign in">
     <div class="auth-card">
@@ -32,9 +39,9 @@
         <label>Password <small>(8+ characters)</small><input name="password" type="password" minlength="8" required autocomplete="new-password" /></label>
         <div class="row2">
           <label>City<select name="city" class="city-select"></select></label>
-          <label>Default budget (₹)<input name="budget" type="number" min="50" max="100000" value="500" /></label>
+          <label>Default budget (₹)<input name="budget" type="number" min="50" max="100000" step="1" value="500" aria-describedby="signup-budget-err" /><small class="field-error" id="signup-budget-err" data-for="budget"></small></label>
         </div>
-        <label>Delivery address<input name="address" maxlength="300" placeholder="Flat, street, area" /></label>
+        <label>Delivery address <small>(orders are delivered here)</small><input name="address" maxlength="300" minlength="5" required autocomplete="street-address" placeholder="Flat, street, area" aria-describedby="signup-address-err" /><small class="field-error" id="signup-address-err" data-for="address"></small></label>
         <label>Diet<select name="diet" class="diet-select"></select></label>
         <fieldset><legend>Allergens</legend><div class="chips allergen-chips"></div></fieldset>
         <button class="primary" type="submit">Create account</button>
@@ -47,7 +54,7 @@
           <label>Diet<select name="diet" class="diet-select"></select></label>
         </div>
         <fieldset><legend>Allergens</legend><div class="chips allergen-chips"></div></fieldset>
-        <label>Default budget (₹)<input name="budget" type="number" min="50" max="100000" value="500" /></label>
+        <label>Default budget (₹)<input name="budget" type="number" min="50" max="100000" step="1" value="500" aria-describedby="demo-budget-err" /><small class="field-error" id="demo-budget-err" data-for="budget"></small></label>
         <button class="primary" type="submit">Start demo</button>
       </form>
       <p id="auth-error" class="error" role="alert"></p>
@@ -69,6 +76,7 @@
 
     <main class="layout">
       <section class="chat" aria-label="Chat with Genie">
+        <div id="net-banner" class="net-banner hidden" role="status">You're offline. Messages will fail until your connection is back.</div>
         <div id="messages" class="messages" aria-live="polite"></div>
         <div id="suggestions" class="chips suggestions"></div>
         <form id="composer" class="composer">
@@ -82,15 +90,16 @@
       <aside class="side">
         <section class="panel" aria-label="Group order">
           <div class="panel-head"><h2>Group order</h2><span id="group-status" class="small muted"></span></div>
-          <div id="group"></div>
+          <div id="group"><p class="muted small loading"><span class="spinner" aria-hidden="true"></span> Loading…</p></div>
         </section>
         <section class="panel" aria-label="Cart">
           <div class="panel-head"><h2>Cart</h2><button id="btn-clear-cart" class="link">Clear</button></div>
-          <div id="cart"></div>
+          <p id="cart-error" class="error small" role="alert"></p>
+          <div id="cart"><p class="muted small loading"><span class="spinner" aria-hidden="true"></span> Loading…</p></div>
         </section>
         <section class="panel" aria-label="Order tracking">
           <div class="panel-head"><h2>Live order</h2><span id="sse-dot" class="dot" title="Live updates"></span></div>
-          <div id="tracker"><p class="muted">No active order.</p></div>
+          <div id="tracker"><p class="muted small loading"><span class="spinner" aria-hidden="true"></span> Loading…</p></div>
         </section>
         <section class="panel" aria-label="Guardrails">
           <div class="panel-head"><h2>Guardrails</h2></div>
@@ -113,10 +122,10 @@
         <label>Name<input name="name" maxlength="80" /></label>
         <label>City<select name="city" class="city-select"></select></label>
       </div>
-      <label>Delivery address<input name="address" maxlength="300" /></label>
+      <label>Delivery address<input name="address" maxlength="300" autocomplete="street-address" aria-describedby="profile-address-err" /><small class="field-error" id="profile-address-err" data-for="address"></small></label>
       <div class="row2">
         <label>Diet<select name="diet" class="diet-select"></select></label>
-        <label>Default budget (₹)<input name="budget" type="number" min="50" max="100000" /></label>
+        <label>Default budget (₹)<input name="budget" type="number" min="50" max="100000" step="1" aria-describedby="profile-budget-err" /><small class="field-error" id="profile-budget-err" data-for="budget"></small></label>
       </div>
       <fieldset><legend>Allergens</legend><div class="chips allergen-chips"></div></fieldset>
       <div class="row-actions">
@@ -125,7 +134,7 @@
         <button value="cancel" class="ghost" formnovalidate>Close</button>
         <button id="btn-save-profile" class="primary" type="button">Save</button>
       </div>
-      <p id="profile-msg" class="muted small"></p>
+      <p id="profile-msg" class="small" role="status"></p>
 
       <hr />
       <h2>Use Twiggy from Claude, Cursor or ChatGPT (MCP)</h2>

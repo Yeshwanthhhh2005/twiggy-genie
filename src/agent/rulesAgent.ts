@@ -292,12 +292,16 @@ export class RulesAgent implements Agent {
     );
   }
 
-  /** add_to_cart, starting a fresh cart if the current one is from another restaurant. */
+  /** add_to_cart. A cart from another restaurant is never emptied without asking: Genie asks first. */
   private async addDish(ctx: AgentContext, dish: Suggestion, qty: number): Promise<boolean> {
-    let res = await ctx.tools.call('add_to_cart', { dish_id: dish.dish_id, quantity: qty });
+    const res = await ctx.tools.call('add_to_cart', { dish_id: dish.dish_id, quantity: qty });
     if (!res.ok && res.error?.code === 'CART_DIFFERENT_RESTAURANT') {
-      res = await ctx.tools.call('add_to_cart', { dish_id: dish.dish_id, quantity: qty, replace_cart: true });
-      if (res.ok) ctx.say('_(Started a new cart: a cart can only hold one restaurant.)_\n');
+      const cart = await this.cartItems(ctx);
+      const from = cart.restaurant?.name ?? 'another restaurant';
+      ctx.state.newCartOffer = { dish_id: dish.dish_id, quantity: qty, name: dish.name, restaurant: dish.restaurant_name, cart_restaurant: from };
+      ctx.state.pending = null; // "yes" now means "start the new cart", never "place the old preview"
+      ctx.say(`Your cart has items from **${from}**, and a cart holds one restaurant. Should I empty it and add **${qty > 1 ? `${qty}× ` : ''}${dish.name}** from **${dish.restaurant_name}** (${rupees(dish.price * qty)})? Reply **yes** to start a new cart, or **no** to keep your cart as it is.`);
+      return false;
     }
     if (!res.ok) {
       ctx.say(`I couldn't add ${dish.name}: ${res.error?.message}`);
@@ -329,7 +333,7 @@ export class RulesAgent implements Agent {
     switch (cmd.kind) {
       case 'greeting': {
         const prof = await tools.call('get_profile');
-        const usual = prof.ok ? prof.data.usual : null;
+        const usual = prof.ok && prof.data.usual?.fits_now ? prof.data.usual : null;
         const m = mealOfDay();
         return ctx.say(
           usual
@@ -414,11 +418,15 @@ export class RulesAgent implements Agent {
         const prof = await tools.call('get_profile');
         const usual = prof.ok ? prof.data.usual : null;
         if (!usual) return ctx.say("You haven't ordered with me yet, so there's no usual. What would you like?");
+        if (!usual.fits_now) return ctx.say(`I won't suggest your usual from **${usual.restaurant_name}** right now: ${usual.not_offered_because}. What would you like instead?`);
         if (!usual.accepting_orders) return ctx.say(`Your usual spot, **${usual.restaurant_name}**, is closed right now. Want something similar?`);
-        let first = true;
+        // Never empty a cart from another restaurant without asking.
+        const current = await this.cartItems(ctx);
+        if (current.items.length && current.restaurant?.restaurant_id !== usual.restaurant_id) {
+          return ctx.say(`Your cart has items from **${current.restaurant.name}**. Should I clear it and start your usual from **${usual.restaurant_name}**? Say "clear the cart" first, then "my usual".`);
+        }
         for (const it of usual.last_order_items) {
-          const res = await tools.call('add_to_cart', { dish_id: it.dish_id, quantity: it.quantity, replace_cart: first });
-          first = false;
+          const res = await tools.call('add_to_cart', { dish_id: it.dish_id, quantity: it.quantity });
           if (!res.ok) ctx.say(`Skipped ${it.name}: ${res.error?.message}\n`);
         }
         state.pending = null;

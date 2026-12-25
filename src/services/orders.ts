@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { config } from '../config.js';
 import { nowIso, tx, type DB } from '../db/db.js';
 import { DomainError } from '../domain/errors.js';
+import { checkDish } from '../domain/guardrails.js';
 import { rupees } from '../domain/text.js';
 import type { OrderStatus, User } from '../domain/types.js';
 import type { CartService, CartView } from './cart.js';
@@ -400,6 +401,28 @@ export class OrderService {
     const last = await this.db.get("SELECT id FROM orders WHERE user_id = ? AND restaurant_id = ? AND status != 'CANCELLED' ORDER BY placed_at DESC LIMIT 1", user.id, top.restaurant_id);
     const lastItems = await this.db.all('SELECT dish_id, name, quantity FROM order_items WHERE order_id = ? ORDER BY dish_id', last.id);
     const r = this.catalog.restaurant(top.restaurant_id);
+    // Offer the usual only if it can be ordered as it is: same city, delivers here, and every dish fits
+    // the rules in force now (profile + this order's chat rules).
+    const rules = await this.cart.rules(user);
+    let reason: string | null = null;
+    if (r.city !== user.city) reason = `${r.name} is in ${r.city}, and you are set to ${user.city}`;
+    else if (!this.catalog.deliversTo(r, user)) reason = `${r.name} doesn't deliver to your address`;
+    else {
+      for (const it of lastItems) {
+        let dish;
+        try {
+          dish = this.catalog.dish(it.dish_id);
+        } catch {
+          reason = `${it.name} is no longer on the menu`;
+          break;
+        }
+        const v = checkDish(dish, rules);
+        if (!v.allowed) {
+          reason = v.violations.map((x) => x.message).join('; ');
+          break;
+        }
+      }
+    }
     return {
       restaurant_id: r.id,
       restaurant_name: r.name,
@@ -408,6 +431,8 @@ export class OrderService {
       favourite_dishes: items.map((i) => ({ dish_id: i.dish_id, name: i.name, times_ordered: i.times })),
       last_order_items: lastItems,
       accepting_orders: this.catalog.acceptingOrders(r),
+      fits_now: reason === null,
+      not_offered_because: reason,
     };
   }
 }

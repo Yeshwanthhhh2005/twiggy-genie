@@ -68,13 +68,29 @@ export const profileSchema = z.object({
 });
 export type ProfileInput = z.input<typeof profileSchema>;
 
+/** Budgets a person types in the web app: at least ₹50 (eval tokens keep accepting any positive budget). */
+export const MIN_BUDGET = 50;
+const webBudget = z
+  .number({ message: 'Budget must be a number' })
+  .int({ message: 'Budget must be a whole number of rupees' })
+  .min(MIN_BUDGET, { message: `Budget must be at least ₹${MIN_BUDGET}` })
+  .max(100000, { message: 'Budget can be at most ₹1,00,000' })
+  .nullable()
+  .optional();
+
 export const signupSchema = profileSchema.extend({
   email: z.string().trim().toLowerCase().email().max(200),
   password: z.string().min(8).max(200),
   name: z.string().trim().min(1).max(80),
+  // Orders are delivered to this address, so an account needs a real one from the start.
+  address: z.string({ message: 'Delivery address is required' }).trim().min(5, { message: 'Enter your delivery address (flat, street, area)' }).max(300),
+  budget: webBudget,
 });
 
-export const profileUpdateSchema = profileSchema.partial();
+export const profileUpdateSchema = profileSchema.partial().extend({
+  address: z.string().trim().min(5, { message: 'Enter your delivery address (flat, street, area)' }).max(300).optional(),
+  budget: webBudget,
+});
 
 function rowToUser(row: any): User {
   return {
@@ -168,6 +184,10 @@ export class AuthService {
     const current = await this.getUser(userId);
     const city = p.city ?? current.city;
     const cityChanged = city !== current.city;
+    // Moving city with the old street address would send orders to an address in the wrong city.
+    if (cityChanged && (p.address === undefined || p.address === current.address)) {
+      throw new DomainError('BAD_REQUEST', `You changed your city to ${city}. Update your delivery address for ${city} too, then save.`, undefined, { field: 'address' });
+    }
     const centre = CITY_CENTRES[city];
     const lat = p.lat ?? (cityChanged ? centre.lat : current.lat);
     const lng = p.lng ?? (cityChanged ? centre.lng : current.lng);
