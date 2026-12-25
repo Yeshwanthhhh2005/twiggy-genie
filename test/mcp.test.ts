@@ -153,7 +153,7 @@ describe('confirmation flow', () => {
     const p3 = (await call('preview_order')).data;
     expect((await call('place_order', { confirmation_id: p2.confirmation_id })).error.code).toBe('CONFIRMATION_EXPIRED');
     // Expired by time.
-    srv.services.db.prepare('UPDATE confirmations SET expires_at = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), p3.confirmation_id);
+    await srv.services.db.run('UPDATE confirmations SET expires_at = ? WHERE id = ?', new Date(Date.now() - 1000).toISOString(), p3.confirmation_id);
     expect((await call('place_order', { confirmation_id: p3.confirmation_id })).error.code).toBe('CONFIRMATION_EXPIRED');
 
     const p4 = (await call('preview_order')).data;
@@ -201,22 +201,22 @@ describe('order lifecycle', () => {
     expect(order.can_cancel).toBe(true);
 
     // Fast-forward the simulator clock by moving the schedule into the past.
-    const row: any = srv.services.db.prepare('SELECT schedule FROM orders WHERE id = ?').get(order.order_id);
+    const row: any = await srv.services.db.get('SELECT schedule FROM orders WHERE id = ?', order.order_id);
     const schedule = JSON.parse(row.schedule);
-    const shift = (upTo: string) => {
+    const shift = async (upTo: string) => {
       const s = { ...schedule };
       for (const k of ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED']) {
         s[k] = new Date(Date.now() - 1000).toISOString();
         if (k === upTo) break;
       }
-      srv.services.db.prepare('UPDATE orders SET schedule = ? WHERE id = ?').run(JSON.stringify(s), order.order_id);
+      await srv.services.db.run('UPDATE orders SET schedule = ? WHERE id = ?', JSON.stringify(s), order.order_id);
     };
-    shift('PREPARING');
+    await shift('PREPARING');
     const preparing = (await call('track_order', { order_id: order.order_id })).data;
     expect(preparing.status).toBe('PREPARING');
     expect(preparing.timeline.map((t: any) => t.status)).toEqual(['PLACED', 'ACCEPTED', 'PREPARING']);
     expect((await call('cancel_order', { order_id: order.order_id })).error.code).toBe('CANNOT_CANCEL');
-    shift('DELIVERED');
+    await shift('DELIVERED');
     expect((await call('track_order', {})).data.status).toBe('DELIVERED');
   });
 

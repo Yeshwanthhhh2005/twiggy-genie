@@ -110,66 +110,68 @@ export function publicUser(u: User) {
 export class AuthService {
   constructor(private db: DB) {}
 
-  getUser(id: string): User {
-    const row = this.db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  async getUser(id: string): Promise<User> {
+    const row = await this.db.get('SELECT * FROM users WHERE id = ?', id);
     if (!row) throw new DomainError('NOT_FOUND', 'User not found');
     return rowToUser(row);
   }
 
-  private insertUser(p: z.output<typeof profileSchema>, extra: { email?: string; passwordHash?: string; isEval?: boolean; name?: string }): User {
+  private async insertUser(p: z.output<typeof profileSchema>, extra: { email?: string; passwordHash?: string; isEval?: boolean; name?: string }): Promise<User> {
     const id = newId('usr');
     const centre = CITY_CENTRES[p.city];
     const lat = p.lat ?? centre.lat;
     const lng = p.lng ?? centre.lng;
     const name = extra.name ?? p.name ?? (extra.isEval ? 'Eval User' : 'Twiggy User');
     const address = p.address || `${name}'s place, ${p.city}`;
-    this.db
-      .prepare(`INSERT INTO users (id,email,password_hash,name,city,address,lat,lng,diet,allergens,default_budget,is_eval,created_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(id, extra.email ?? null, extra.passwordHash ?? null, name, p.city, address, lat, lng, p.diet, JSON.stringify(normalizeAllergenList(p.allergens)), p.budget ?? null, extra.isEval ? 1 : 0, nowIso());
+    await this.db.run(`INSERT INTO users (id,email,password_hash,name,city,address,lat,lng,diet,allergens,default_budget,is_eval,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, extra.email ?? null, extra.passwordHash ?? null, name, p.city, address, lat, lng, p.diet, JSON.stringify(normalizeAllergenList(p.allergens)), p.budget ?? null, extra.isEval ? 1 : 0, nowIso());
     return this.getUser(id);
   }
 
-  signup(input: unknown): { user: User; token: string } {
+  async signup(input: unknown): Promise<{ user: User; token: string }> {
     const p = signupSchema.parse(input);
-    return tx(this.db, () => {
-      const exists = this.db.prepare('SELECT 1 FROM users WHERE email = ?').get(p.email);
-      if (exists) throw new DomainError('CONFLICT', 'An account with this email already exists');
-      const user = this.insertUser(p, { email: p.email, passwordHash: hashPassword(p.password), name: p.name });
-      return { user, token: this.issueToken(user.id, 'session') };
-    });
+    const passwordHash = hashPassword(p.password);
+    try {
+      return await tx(this.db, async () => {
+        const exists = await this.db.get('SELECT 1 FROM users WHERE email = ?', p.email);
+        if (exists) throw new DomainError('CONFLICT', 'An account with this email already exists');
+        const user = await this.insertUser(p, { email: p.email, passwordHash, name: p.name });
+        return { user, token: await this.issueToken(user.id, 'session') };
+      });
+    } catch (e) {
+      // Two signups racing for one email: the UNIQUE constraint catches the second.
+      if ((e as any)?.code === '23505') throw new DomainError('CONFLICT', 'An account with this email already exists');
+      throw e;
+    }
   }
 
-  login(input: unknown): { user: User; token: string } {
+  async login(input: unknown): Promise<{ user: User; token: string }> {
     const { email, password } = z.object({ email: z.string().trim().toLowerCase(), password: z.string() }).parse(input);
-    const row = this.db.prepare('SELECT * FROM users WHERE email = ?').get(email) as any;
+    const row = await this.db.get('SELECT * FROM users WHERE email = ?', email);
     // Always run exactly one scrypt so response time does not reveal whether the email exists.
     const ok = verifyPassword(password, row?.password_hash ?? DUMMY_HASH);
     if (!row || !ok) throw new DomainError('UNAUTHORIZED', 'Invalid email or password');
-    return { user: rowToUser(row), token: this.issueToken(row.id, 'session') };
+    return { user: rowToUser(row), token: await this.issueToken(row.id, 'session') };
   }
 
   /** Contract: POST /api/eval/token creates a fresh user with the given profile. */
-  createEvalUser(input: unknown): { user: User; token: string } {
+  async createEvalUser(input: unknown): Promise<{ user: User; token: string }> {
     const p = profileSchema.parse(input ?? {});
-    return tx(this.db, () => {
-      const user = this.insertUser(p, { isEval: true });
-      return { user, token: this.issueToken(user.id, 'eval') };
+    return tx(this.db, async () => {
+      const user = await this.insertUser(p, { isEval: true });
+      return { user, token: await this.issueToken(user.id, 'eval') };
     });
   }
 
-  updateProfile(userId: string, input: unknown): User {
+  async updateProfile(userId: string, input: unknown): Promise<User> {
     const p = profileUpdateSchema.parse(input);
-    const current = this.getUser(userId);
+    const current = await this.getUser(userId);
     const city = p.city ?? current.city;
     const cityChanged = city !== current.city;
     const centre = CITY_CENTRES[city];
     const lat = p.lat ?? (cityChanged ? centre.lat : current.lat);
     const lng = p.lng ?? (cityChanged ? centre.lng : current.lng);
-    this.db
-      .prepare('UPDATE users SET name=?, city=?, address=?, lat=?, lng=?, diet=?, allergens=?, default_budget=? WHERE id=?')
-      .run(
-        p.name ?? current.name,
+    await this.db.run('UPDATE users SET name=?, city=?, address=?, lat=?, lng=?, diet=?, allergens=?, default_budget=? WHERE id=?', p.name ?? current.name,
         city,
         p.address ?? current.address,
         lat,
@@ -177,44 +179,45 @@ export class AuthService {
         p.diet ?? current.diet,
         JSON.stringify(p.allergens ? normalizeAllergenList(p.allergens) : current.allergens),
         p.budget === undefined ? current.default_budget : p.budget,
-        userId,
-      );
+        userId,);
     return this.getUser(userId);
   }
 
-  issueToken(userId: string, kind: TokenKind, label?: string): string {
+  async issueToken(userId: string, kind: TokenKind, label?: string): Promise<string> {
     const token = `twg_${crypto.randomBytes(32).toString('base64url')}`;
     const ttlDays = kind === 'session' ? config.sessionTtlDays : kind === 'eval' ? config.evalTokenTtlDays : null;
     const expires = ttlDays ? new Date(Date.now() + ttlDays * 86400_000).toISOString() : null;
-    this.db
-      .prepare('INSERT INTO api_tokens (id,user_id,token_hash,kind,label,created_at,expires_at) VALUES (?,?,?,?,?,?,?)')
-      .run(newId('tok'), userId, sha256(token), kind, label ?? null, nowIso(), expires);
+    await this.db.run('INSERT INTO api_tokens (id,user_id,token_hash,kind,label,created_at,expires_at) VALUES (?,?,?,?,?,?,?)', newId('tok'), userId, sha256(token), kind, label ?? null, nowIso(), expires);
     return token;
   }
 
   /** Resolves a bearer token to its user, or null. Constant-time by construction (hash lookup). */
-  authenticate(token: string | undefined | null): User | null {
+  async authenticate(token: string | undefined | null): Promise<User | null> {
     if (!token || !token.startsWith('twg_') || token.length > 200) return null;
-    const row = this.db
-      .prepare('SELECT id, user_id, expires_at, revoked_at FROM api_tokens WHERE token_hash = ?')
-      .get(sha256(token)) as any;
+    // One round trip: the token and its user together (this runs on every request).
+    const row = await this.db.get(
+      `SELECT t.id AS token_id, t.expires_at, t.revoked_at, t.last_used_at, u.*
+       FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`,
+      sha256(token),
+    );
     if (!row || row.revoked_at) return null;
     if (row.expires_at && Date.parse(row.expires_at) < Date.now()) return null;
-    this.db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(nowIso(), row.id);
-    return this.getUser(row.user_id);
+    // last_used_at is informational; refreshing it at most once a minute saves a write per request.
+    if (!row.last_used_at || Date.parse(row.last_used_at) < Date.now() - 60_000) {
+      await this.db.run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', nowIso(), row.token_id);
+    }
+    return rowToUser(row);
   }
 
-  revokeToken(token: string): void {
-    this.db.prepare('UPDATE api_tokens SET revoked_at = ? WHERE token_hash = ?').run(nowIso(), sha256(token));
+  async revokeToken(token: string): Promise<void> {
+    await this.db.run('UPDATE api_tokens SET revoked_at = ? WHERE token_hash = ?', nowIso(), sha256(token));
   }
 
-  listMcpTokens(userId: string) {
-    return this.db
-      .prepare("SELECT id, label, created_at, last_used_at FROM api_tokens WHERE user_id = ? AND kind = 'mcp' AND revoked_at IS NULL ORDER BY created_at DESC")
-      .all(userId);
+  async listMcpTokens(userId: string) {
+    return await this.db.all("SELECT id, label, created_at, last_used_at FROM api_tokens WHERE user_id = ? AND kind = 'mcp' AND revoked_at IS NULL ORDER BY created_at DESC", userId);
   }
 
-  revokeTokenById(userId: string, tokenId: string): void {
-    this.db.prepare('UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND user_id = ?').run(nowIso(), tokenId, userId);
+  async revokeTokenById(userId: string, tokenId: string): Promise<void> {
+    await this.db.run('UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND user_id = ?', nowIso(), tokenId, userId);
   }
 }

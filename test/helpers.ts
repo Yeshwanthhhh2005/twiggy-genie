@@ -11,7 +11,7 @@ export interface TestServer {
 }
 
 export async function startServer(): Promise<TestServer> {
-  const services = createServices(':memory:');
+  const services = await createServices(':memory:');
   const { app } = createApp(services);
   const server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
@@ -19,7 +19,7 @@ export async function startServer(): Promise<TestServer> {
   return {
     base: `http://127.0.0.1:${port}`,
     services,
-    close: () => new Promise((r) => server.close(() => r())),
+    close: () => new Promise<void>((r) => server.close(() => r())).then(() => services.db.close()),
   };
 }
 

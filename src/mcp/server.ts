@@ -3,7 +3,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { DomainError } from '../domain/errors.js';
-import { CATEGORIES, CUISINES, DIETS } from '../domain/types.js';
+import { CATEGORIES, CUISINES, DIETS, type User } from '../domain/types.js';
 import { publicUser } from '../services/auth.js';
 import type { Services } from '../services/index.js';
 
@@ -225,10 +225,12 @@ function fail(e: unknown): CallToolResult {
 export function createMcpServer(services: Services, userId: string): McpServer {
   const { auth, catalog, cart, orders, groups } = services;
   const server = new McpServer({ name: 'twiggy', version: '1.0.0' }, { instructions: SERVER_INSTRUCTIONS });
-  const me = () => auth.getUser(userId);
-  const run = <T extends object>(fn: () => T): CallToolResult => {
+  // One server per request (or per Genie turn), so the profile is loaded once and reused.
+  let user: Promise<User> | undefined;
+  const me = () => (user ??= auth.getUser(userId));
+  const run = async <T extends object>(fn: () => Promise<T>): Promise<CallToolResult> => {
     try {
-      return ok(fn());
+      return ok(await fn());
     } catch (e) {
       return fail(e);
     }
@@ -260,7 +262,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: searchOut,
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async (args) => run(() => catalog.search(me(), cart.rules(me()), args)),
+    async (args) => run(async () => catalog.search(await me(), await cart.rules(await me()), args)),
   );
 
   server.registerTool(
@@ -275,7 +277,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: menuOut,
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ restaurant_id, only_allowed }) => run(() => catalog.menu(me(), cart.rules(me()), restaurant_id, only_allowed ?? false)),
+    async ({ restaurant_id, only_allowed }) => run(async () => catalog.menu(await me(), await cart.rules(await me()), restaurant_id, only_allowed ?? false)),
   );
 
   server.registerTool(
@@ -292,7 +294,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: cartOut,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ dish_id, quantity, replace_cart }) => run(() => cart.add(me(), dish_id, quantity ?? 1, replace_cart ?? false)),
+    async ({ dish_id, quantity, replace_cart }) => run(async () => cart.add(await me(), dish_id, quantity ?? 1, replace_cart ?? false)),
   );
 
   server.registerTool(
@@ -307,7 +309,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: cartOut,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ dish_id, quantity }) => run(() => cart.setQuantity(me(), dish_id, quantity)),
+    async ({ dish_id, quantity }) => run(async () => cart.setQuantity(await me(), dish_id, quantity)),
   );
 
   server.registerTool(
@@ -319,7 +321,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: cartOut,
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async () => run(() => cart.view(me())),
+    async () => run(async () => cart.view(await me())),
   );
 
   server.registerTool(
@@ -332,9 +334,9 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     async () =>
-      run(() => {
-        cart.clear(userId);
-        return cart.view(me());
+      run(async () => {
+        await cart.clear(userId);
+        return cart.view(await me());
       }),
   );
 
@@ -353,9 +355,10 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async (args) =>
-      run(() => {
-        const c = cart.setConstraints(me(), args);
-        return { ...c, effective_rules: { diet: cart.rules(me()).diet, allergens_excluded: cart.rules(me()).allergens } };
+      run(async () => {
+        const c = await cart.setConstraints(await me(), args);
+        const rules = await cart.rules(await me());
+        return { ...c, effective_rules: { diet: rules.diet, allergens_excluded: rules.allergens } };
       }),
   );
 
@@ -368,7 +371,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: previewOut,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async () => run(() => orders.preview(me())),
+    async () => run(async () => orders.preview(await me())),
   );
 
   server.registerTool(
@@ -384,7 +387,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: orderShape,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
-    async ({ confirmation_id, user_reconfirmed }) => run(() => orders.place(me(), confirmation_id, user_reconfirmed ?? false)),
+    async ({ confirmation_id, user_reconfirmed }) => run(async () => orders.place(await me(), confirmation_id, user_reconfirmed ?? false)),
   );
 
   server.registerTool(
@@ -396,7 +399,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: orderShape,
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ order_id }) => run(() => orders.get(me(), order_id)),
+    async ({ order_id }) => run(async () => orders.get(await me(), order_id)),
   );
 
   server.registerTool(
@@ -408,7 +411,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: orderShape,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async ({ order_id, reason }) => run(() => orders.cancel(me(), order_id, reason)),
+    async ({ order_id, reason }) => run(async () => orders.cancel(await me(), order_id, reason)),
   );
 
   server.registerTool(
@@ -420,7 +423,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: { orders: z.array(orderOut) },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ limit }) => run(() => ({ orders: orders.list(me(), limit ?? 10) })),
+    async ({ limit }) => run(async () => ({ orders: await orders.list(await me(), limit ?? 10) })),
   );
 
   server.registerTool(
@@ -446,7 +449,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async () => run(() => ({ user: publicUser(me()), high_value_threshold: config.highValueThreshold, usual: orders.usual(me()) })),
+    async () => run(async () => ({ user: publicUser(await me()), high_value_threshold: config.highValueThreshold, usual: await orders.usual(await me()) })),
   );
 
   // ---------------------------------------------------------------- group orders
@@ -466,7 +469,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: groupShape,
       annotations: write,
     },
-    async (args) => run(() => groups.create(me(), args)),
+    async (args) => run(async () => groups.create(await me(), args)),
   );
 
   server.registerTool(
@@ -478,7 +481,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: groupShape,
       annotations: { ...write, idempotentHint: true },
     },
-    async ({ invite_code }) => run(() => groups.join(me(), invite_code)),
+    async ({ invite_code }) => run(async () => groups.join(await me(), invite_code)),
   );
 
   server.registerTool(
@@ -491,9 +494,9 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ group_id }) =>
-      run(() => {
-        if (group_id) return groups.view(me(), group_id);
-        const current = groups.current(me());
+      run(async () => {
+        if (group_id) return groups.view(await me(), group_id);
+        const current = await groups.current(await me());
         if (!current) throw new DomainError('NOT_FOUND', 'You are not in an open group order.', 'Start one with create_group_order or join one with join_group_order.');
         return current;
       }),
@@ -508,7 +511,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: groupShape,
       annotations: write,
     },
-    async ({ group_id, dish_id, quantity }) => run(() => groups.addItem(me(), group_id, dish_id, quantity ?? 1)),
+    async ({ group_id, dish_id, quantity }) => run(async () => groups.addItem(await me(), group_id, dish_id, quantity ?? 1)),
   );
 
   server.registerTool(
@@ -520,7 +523,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: groupShape,
       annotations: { ...write, idempotentHint: true },
     },
-    async ({ group_id, dish_id, quantity }) => run(() => groups.setItem(me(), group_id, dish_id, quantity)),
+    async ({ group_id, dish_id, quantity }) => run(async () => groups.setItem(await me(), group_id, dish_id, quantity)),
   );
 
   server.registerTool(
@@ -532,7 +535,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: { group_id: z.string(), left: z.boolean() },
       annotations: { ...write, destructiveHint: true, idempotentHint: true },
     },
-    async ({ group_id }) => run(() => groups.leave(me(), group_id)),
+    async ({ group_id }) => run(async () => groups.leave(await me(), group_id)),
   );
 
   server.registerTool(
@@ -544,7 +547,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: groupShape,
       annotations: { ...write, destructiveHint: true, idempotentHint: true },
     },
-    async ({ group_id }) => run(() => groups.cancel(me(), group_id)),
+    async ({ group_id }) => run(async () => groups.cancel(await me(), group_id)),
   );
 
   server.registerTool(
@@ -556,7 +559,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: groupPreviewShape,
       annotations: write,
     },
-    async ({ group_id }) => run(() => groups.preview(me(), group_id)),
+    async ({ group_id }) => run(async () => groups.preview(await me(), group_id)),
   );
 
   server.registerTool(
@@ -572,7 +575,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: orderShape,
       annotations: { ...write, destructiveHint: true },
     },
-    async ({ group_id, confirmation_id, user_reconfirmed }) => run(() => groups.place(me(), group_id, confirmation_id, user_reconfirmed ?? false)),
+    async ({ group_id, confirmation_id, user_reconfirmed }) => run(async () => groups.place(await me(), group_id, confirmation_id, user_reconfirmed ?? false)),
   );
 
   return server;

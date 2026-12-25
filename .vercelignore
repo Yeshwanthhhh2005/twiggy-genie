@@ -1,0 +1,5 @@
+_dataset_raw
+var
+evals/results
+*.db
+.env

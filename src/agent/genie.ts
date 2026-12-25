@@ -57,19 +57,17 @@ export class Genie {
 
   // ------------------------------------------------------------ thread storage
 
-  loadThread(userId: string, threadId?: string): { id: string; state: ThreadState } {
+  async loadThread(userId: string, threadId?: string): Promise<{ id: string; state: ThreadState }> {
     if (threadId) {
-      const row = this.services.db.prepare('SELECT state FROM genie_threads WHERE id = ? AND user_id = ?').get(threadId, userId) as any;
+      const row = await this.services.db.get('SELECT state FROM genie_threads WHERE id = ? AND user_id = ?', threadId, userId);
       if (row) return { id: threadId, state: { ...emptyThread(), ...JSON.parse(row.state) } };
     }
     return { id: newId('thr'), state: emptyThread() };
   }
 
-  saveThread(userId: string, id: string, state: ThreadState): void {
+  async saveThread(userId: string, id: string, state: ThreadState): Promise<void> {
     state.history = state.history.slice(-30);
-    this.services.db
-      .prepare('INSERT INTO genie_threads (id,user_id,state,updated_at) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at')
-      .run(id, userId, JSON.stringify(state), nowIso());
+    await this.services.db.run('INSERT INTO genie_threads (id,user_id,state,updated_at) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at', id, userId, JSON.stringify(state), nowIso());
   }
 
   // ------------------------------------------------------------ one turn
@@ -81,7 +79,7 @@ export class Genie {
       events.push(e);
       opts.onEvent?.(e);
     };
-    const { id: threadId, state } = this.loadThread(userId, opts.threadId);
+    const { id: threadId, state } = await this.loadThread(userId, opts.threadId);
     const agent = this.agentFor();
     emit({ type: 'meta', agent: agent.name, model: agent.model, thread_id: threadId });
 
@@ -98,17 +96,17 @@ export class Genie {
       reply += text;
       emit({ type: 'text', delta: text });
     };
-    const user = this.services.auth.getUser(userId);
-    const ctx: AgentContext = { user, tools, state, emit, say, said: () => reply, cartSummary: cartSummary(this.services.cart.view(user)) };
-    this.enterGroupMode(ctx);
+    const user = await this.services.auth.getUser(userId);
+    const ctx: AgentContext = { user, tools, state, emit, say, said: () => reply, cartSummary: cartSummary(await this.services.cart.view(user)) };
+    await this.enterGroupMode(ctx);
     const turnUsage: Usage = { input_tokens: 0, output_tokens: 0, cost_usd: 0, llm_calls: 0 };
     const text = message.trim().slice(0, 2000);
 
     try {
       const groupCmd = state.pending ? null : parseGroupCommand(text, !!tools.groupMode);
       if (!groupCmd) await this.applyStatedConstraints(ctx, text);
-      const versionBefore = this.services.cart.view(user).version;
-      const groupVersionBefore = tools.groupMode ? this.services.groups.current(user)?.version : undefined;
+      const versionBefore = (await this.services.cart.view(user)).version;
+      const groupVersionBefore = tools.groupMode ? (await this.services.groups.current(user))?.version : undefined;
       const gated = (await this.confirmationGate(ctx, text)) || (groupCmd ? (await this.groupCommand(ctx, groupCmd), true) : false);
       if (!gated && tools.groupMode) {
         const u = await agent.run(ctx, text);
@@ -120,7 +118,7 @@ export class Genie {
         }
         await this.afterGroupTurn(ctx, groupVersionBefore);
         this.guardClaims(ctx, events);
-        if (agent.name === 'llm') this.guardMentions(ctx);
+        if (agent.name === 'llm') await this.guardMentions(ctx);
       } else if (!gated) {
         const u = await agent.run(ctx, text);
         if (u) {
@@ -130,7 +128,7 @@ export class Genie {
           turnUsage.llm_calls += u.llm_calls ?? 0;
         }
         // Every cart change must end in a preview the user can say "yes" to.
-        const cartNow = this.services.cart.view(this.services.auth.getUser(userId));
+        const cartNow = await this.services.cart.view(await this.services.auth.getUser(userId));
         const agentPreviewed = events.some((e) => e.type === 'tool_result' && e.name === 'preview_order' && e.ok);
         const cartChanged = cartNow.version !== versionBefore;
         if (cartNow.items.length && (cartChanged || agentPreviewed) && !previewIsCurrent(events)) {
@@ -146,7 +144,7 @@ export class Genie {
         }
         else if (cartChanged) state.pending = null;
         this.guardClaims(ctx, events);
-        if (agent.name === 'llm') this.guardMentions(ctx);
+        if (agent.name === 'llm') await this.guardMentions(ctx);
       }
     } catch (e: any) {
       console.error('[genie]', e);
@@ -162,7 +160,7 @@ export class Genie {
     state.usage.output_tokens += turnUsage.output_tokens;
     state.usage.cost_usd += turnUsage.cost_usd;
     state.usage.llm_calls += turnUsage.llm_calls;
-    this.saveThread(userId, threadId, state);
+    await this.saveThread(userId, threadId, state);
 
     const latency_ms = Math.round(performance.now() - t0);
     emit({ type: 'done', usage: turnUsage, tool_calls: tools.calls.length, latency_ms, agent: agent.name });
@@ -215,7 +213,7 @@ export class Genie {
       state.lastOrderId = res.data.order_id;
       state.suggestions = [];
       ctx.emit({ type: 'order', order: res.data });
-      ctx.emit({ type: 'cart', cart: this.services.cart.view(ctx.user) });
+      ctx.emit({ type: 'cart', cart: await this.services.cart.view(ctx.user) });
       ctx.say(`✅ Order placed! **${res.data.order_id}** from ${res.data.restaurant.name}: ${rupees(res.data.total)}, arriving in about ${res.data.eta_minutes} min. I'll post live updates here.`);
       return true;
     }
@@ -237,8 +235,8 @@ export class Genie {
   // ------------------------------------------------------------ group orders
 
   /** If the user is in an open group order, cart tools act on it for this turn. */
-  private enterGroupMode(ctx: AgentContext): void {
-    const g = this.services.groups.current(ctx.user);
+  private async enterGroupMode(ctx: AgentContext): Promise<void> {
+    const g = await this.services.groups.current(ctx.user);
     ctx.tools.groupMode = g ? { group_id: g.group_id, is_host: g.you_are_host, restaurant_id: g.restaurant?.restaurant_id ?? null } : null;
     ctx.group = g
       ? { group_id: g.group_id, is_host: g.you_are_host, host_name: g.host.name, restaurant: g.restaurant?.name ?? null, members: g.members.length, total: g.total }
@@ -275,7 +273,7 @@ export class Genie {
           return ctx.say(`I couldn't start a group order: ${res.error?.message}`);
         }
         const g = res.data;
-        this.enterGroupMode(ctx);
+        await this.enterGroupMode(ctx);
         return ctx.say(
           `🎉 Group order **${g.group_id}** started${g.restaurant ? ` from **${g.restaurant.name}**` : ''}${g.max_total ? ` with a ${rupees(g.max_total)} budget` : ''}. Delivery goes to your address.\n` +
             `Share the code: friends open Twiggy and say **join ${g.group_id}** (or use *Join a group* in the cart panel). Each person adds their own food, checked against **their own** diet and allergens.\n` +
@@ -286,7 +284,7 @@ export class Genie {
         const res = await tools.call('join_group_order', { invite_code: cmd.code });
         if (!res.ok) return ctx.say(res.error?.code === 'NOT_FOUND' ? `I couldn't find group order ${cmd.code}. Check the code with whoever shared it.` : `I couldn't join ${cmd.code}: ${res.error?.message}`);
         const g = res.data;
-        this.enterGroupMode(ctx);
+        await this.enterGroupMode(ctx);
         if (g.you_are_host) return ctx.say(`That's your own group order.\n${this.groupSummary(g)}`);
         return ctx.say(`You're in! ${g.host.name}'s group order **${g.group_id}**${g.restaurant ? ` from **${g.restaurant.name}**` : ''}. Tell me what you'd like: it's checked against your diet and allergens. ${g.host.name} places the order.\n\n${this.groupSummary(g)}`);
       }
@@ -374,7 +372,7 @@ export class Genie {
 
   /** After a planner turn in group mode: report the user's share and what happens next. */
   private async afterGroupTurn(ctx: AgentContext, versionBefore: number | undefined): Promise<void> {
-    const g = this.services.groups.current(ctx.user);
+    const g = await this.services.groups.current(ctx.user);
     if (!g || g.version === versionBefore) return;
     const me = g.members.find((m) => m.is_you);
     ctx.state.pending = null; // a group change invalidates any earlier preview anyway
@@ -388,11 +386,9 @@ export class Genie {
     let preview = direct;
     if (!preview) {
       // The latest confirmation row is authoritative (the server only honours the newest preview).
-      const row = this.services.db.prepare('SELECT id, total, requires_reconfirmation, expires_at FROM confirmations WHERE user_id = ? ORDER BY created_at DESC LIMIT 1').get(ctx.user.id) as any;
+      const row = await this.services.db.get('SELECT id, total, requires_reconfirmation, expires_at, snapshot FROM confirmations WHERE user_id = ? ORDER BY created_at DESC, id LIMIT 1', ctx.user.id);
       if (!row) return;
-      preview = { confirmation_id: row.id, total: row.total, requires_reconfirmation: !!row.requires_reconfirmation, expires_at: row.expires_at };
-      const full = this.services.db.prepare('SELECT snapshot FROM confirmations WHERE id = ?').get(row.id) as any;
-      preview = { ...JSON.parse(full.snapshot), ...preview, delivery_address: ctx.user.address };
+      preview = { ...JSON.parse(row.snapshot), confirmation_id: row.id, total: row.total, requires_reconfirmation: !!row.requires_reconfirmation, expires_at: row.expires_at, delivery_address: ctx.user.address };
     }
     const highValue = preview.total > config.highValueThreshold;
     ctx.state.pending = {
@@ -424,9 +420,9 @@ export class Genie {
    * LLM replies may name dishes that are not on any menu, or recommend one the user cannot eat.
    * Every **bold** name is checked against the catalog in code; problems get a visible correction.
    */
-  private guardMentions(ctx: AgentContext): void {
+  private async guardMentions(ctx: AgentContext): Promise<void> {
     const reply = ctx.said();
-    const rules = this.services.cart.rules(ctx.user);
+    const rules = await this.services.cart.rules(ctx.user);
     const refusing = /\b(not (suitable|safe|allowed)|contains?|can'?t|cannot|won'?t|conflicts?|allergic|isn'?t|avoid|excluded|blocked)\b/i;
     const invented: string[] = [];
     const unsafe: string[] = [];
@@ -459,9 +455,9 @@ export class Genie {
   }
 
   /** Welcome card: usual order (G2) and time-of-day suggestions (bonus). */
-  welcome(userId: string) {
-    const user = this.services.auth.getUser(userId);
-    const usual = this.services.orders.usual(user);
+  async welcome(userId: string) {
+    const user = await this.services.auth.getUser(userId);
+    const usual = await this.services.orders.usual(user);
     const h = new Date(Date.now() + 5.5 * 3600_000).getUTCHours();
     const budget = user.default_budget ?? 400;
     const veg = user.diet === 'nonveg' ? '' : user.diet === 'jain' ? 'Jain ' : 'veg ';

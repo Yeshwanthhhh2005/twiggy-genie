@@ -27,8 +27,11 @@ function bool(name: string, fallback: boolean): boolean {
 
 export const config = {
   port: num('PORT', 3000),
-  /** SQLite file. Use ":memory:" for tests. */
-  dbPath: process.env.DB_PATH ?? path.join(ROOT, 'var', 'twiggy.db'),
+  /**
+   * Without DATABASE_URL (Neon/Postgres), data is kept in an embedded Postgres (PGlite) in this
+   * folder. Use ":memory:" for tests.
+   */
+  dbPath: process.env.DB_PATH ?? path.join(ROOT, 'var', 'pgdata'),
   dataDir: process.env.DATA_DIR ?? path.join(ROOT, 'data'),
   publicBaseUrl: process.env.PUBLIC_BASE_URL ?? '',
 
@@ -43,6 +46,8 @@ export const config = {
   /** Simulator: real seconds per simulated minute (2 => a 30 min order delivers in 60 s). */
   simSecondsPerMinute: num('SIM_SECONDS_PER_MINUTE', 2),
   simTickMs: num('SIM_TICK_MS', 1000),
+  /** How often an open live-tracking stream advances its user's orders (serverless has no timer). */
+  streamTickMs: num('STREAM_TICK_MS', 2000),
   /** When true, restaurants outside their open_hours (IST) are treated as closed too. */
   enforceOpenHours: bool('ENFORCE_OPEN_HOURS', false),
 

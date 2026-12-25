@@ -41,46 +41,53 @@ export class CartService {
     private catalog: Catalog,
   ) {}
 
-  private row(userId: string): any {
-    let row = this.db.prepare('SELECT * FROM carts WHERE user_id = ?').get(userId) as any;
+  /** The cart row, created on first use. `lock` (inside a transaction) serialises changes to one user's cart. */
+  private async row(userId: string, lock = false): Promise<any> {
+    const sql = `SELECT * FROM carts WHERE user_id = ?${lock ? ' FOR UPDATE' : ''}`;
+    let row = await this.db.get(sql, userId);
     if (!row) {
-      this.db.prepare('INSERT INTO carts (user_id, restaurant_id, updated_at) VALUES (?, NULL, ?)').run(userId, nowIso());
-      row = this.db.prepare('SELECT * FROM carts WHERE user_id = ?').get(userId);
+      await this.db.run('INSERT INTO carts (user_id, restaurant_id, updated_at) VALUES (?, NULL, ?) ON CONFLICT (user_id) DO NOTHING', userId, nowIso());
+      row = await this.db.get(sql, userId);
     }
     return row;
   }
 
-  constraints(userId: string): OrderConstraints {
-    const row = this.row(userId);
+  /** Inside a transaction: serialises changes to this user's cart (and checks based on it). */
+  async lockUser(userId: string): Promise<void> {
+    await this.row(userId, true);
+  }
+
+  async constraints(userId: string): Promise<OrderConstraints> {
+    const row = await this.row(userId);
     return { max_total: row.max_total, extra_allergens: JSON.parse(row.extra_allergens), diet: row.diet_override };
   }
 
   /** Profile rules tightened by any constraints stated in the current conversation. */
-  rules(user: User): Rules {
-    const c = this.constraints(user.id);
+  async rules(user: User): Promise<Rules> {
+    const c = await this.constraints(user.id);
     return {
       diet: stricterDiet(user.diet, c.diet),
       allergens: normalizeAllergenList([...user.allergens, ...c.extra_allergens]),
     };
   }
 
-  private items(userId: string): Array<{ dish: Dish; quantity: number }> {
-    const rows = this.db.prepare('SELECT dish_id, quantity FROM cart_items WHERE user_id = ? ORDER BY added_at, dish_id').all(userId) as any[];
+  private async items(userId: string): Promise<Array<{ dish: Dish; quantity: number }>> {
+    const rows = await this.db.all('SELECT dish_id, quantity FROM cart_items WHERE user_id = ? ORDER BY added_at, dish_id', userId);
     return rows.map((r) => ({ dish: this.catalog.dish(r.dish_id), quantity: r.quantity }));
   }
 
-  private bump(userId: string, restaurantId: string | null | undefined): void {
+  private async bump(userId: string, restaurantId: string | null | undefined): Promise<void> {
     if (restaurantId === undefined) {
-      this.db.prepare('UPDATE carts SET version = version + 1, updated_at = ? WHERE user_id = ?').run(nowIso(), userId);
+      await this.db.run('UPDATE carts SET version = version + 1, updated_at = ? WHERE user_id = ?', nowIso(), userId);
     } else {
-      this.db.prepare('UPDATE carts SET version = version + 1, restaurant_id = ?, updated_at = ? WHERE user_id = ?').run(restaurantId, nowIso(), userId);
+      await this.db.run('UPDATE carts SET version = version + 1, restaurant_id = ?, updated_at = ? WHERE user_id = ?', restaurantId, nowIso(), userId);
     }
   }
 
-  view(user: User): CartView {
-    const row = this.row(user.id);
-    const rules = this.rules(user);
-    const items = this.items(user.id);
+  async view(user: User): Promise<CartView> {
+    const row = await this.row(user.id);
+    const rules = await this.rules(user);
+    const items = await this.items(user.id);
     const warnings: string[] = [];
     const itemViews: CartItemView[] = items.map(({ dish, quantity }) => {
       const verdict = checkDish(dish, rules);
@@ -128,8 +135,8 @@ export class CartService {
   }
 
   /** Hash binding a confirmation to the exact cart contents, prices, restaurant and address. */
-  hash(user: User): string {
-    const v = this.view(user);
+  async hash(user: User): Promise<string> {
+    const v = await this.view(user);
     const basis = JSON.stringify({
       r: v.restaurant?.restaurant_id,
       i: v.items.map((i) => [i.dish_id, i.quantity, i.unit_price]),
@@ -141,8 +148,8 @@ export class CartService {
   }
 
   /** Throws a DomainError explaining why this user may not add this dish. */
-  assertCanAdd(user: User, dish: Dish): void {
-    const rules = this.rules(user);
+  async assertCanAdd(user: User, dish: Dish): Promise<void> {
+    const rules = await this.rules(user);
     const verdict = checkDish(dish, rules);
     if (!verdict.allowed) {
       const v = verdict.violations[0];
@@ -174,57 +181,56 @@ export class CartService {
       .map((d) => ({ dish_id: d.id, name: d.name, price: d.price, spice_level: d.spice_level, rating: d.rating }));
   }
 
-  add(user: User, dishId: string, quantity = 1, replaceCart = false): CartView {
+  async add(user: User, dishId: string, quantity = 1, replaceCart = false): Promise<CartView> {
     const dish = this.catalog.dish(dishId);
     if (!Number.isInteger(quantity) || quantity < 1) throw new DomainError('BAD_REQUEST', 'quantity must be a positive integer');
-    this.assertCanAdd(user, dish);
-    return tx(this.db, () => {
-      const row = this.row(user.id);
-      const existing = this.items(user.id);
+    await this.assertCanAdd(user, dish);
+    return tx(this.db, async () => {
+      const row = await this.row(user.id, true);
+      const existing = await this.items(user.id);
       if (existing.length && row.restaurant_id && row.restaurant_id !== dish.restaurant_id) {
         if (!replaceCart) {
           const other = this.catalog.restaurant(row.restaurant_id);
           throw new DomainError('CART_DIFFERENT_RESTAURANT', `The cart already has items from ${other.name}. A cart can only hold one restaurant.`, 'Ask the user whether to start a new cart, then retry with replace_cart=true.');
         }
-        this.db.prepare('DELETE FROM cart_items WHERE user_id = ?').run(user.id);
+        await this.db.run('DELETE FROM cart_items WHERE user_id = ?', user.id);
       }
-      const current = (this.db.prepare('SELECT quantity FROM cart_items WHERE user_id = ? AND dish_id = ?').get(user.id, dish.id) as any)?.quantity ?? 0;
+      const current = (await this.db.get('SELECT quantity FROM cart_items WHERE user_id = ? AND dish_id = ?', user.id, dish.id))?.quantity ?? 0;
       const newQty = current + quantity;
-      this.assertQuantityAndBudget(user, dish, newQty);
-      this.db
-        .prepare('INSERT INTO cart_items (user_id,dish_id,quantity,added_at) VALUES (?,?,?,?) ON CONFLICT(user_id,dish_id) DO UPDATE SET quantity = excluded.quantity')
-        .run(user.id, dish.id, newQty, nowIso());
-      this.bump(user.id, dish.restaurant_id);
+      await this.assertQuantityAndBudget(user, dish, newQty);
+      await this.db.run('INSERT INTO cart_items (user_id,dish_id,quantity,added_at) VALUES (?,?,?,?) ON CONFLICT(user_id,dish_id) DO UPDATE SET quantity = excluded.quantity', user.id, dish.id, newQty, nowIso());
+      await this.bump(user.id, dish.restaurant_id);
       return this.view(user);
     });
   }
 
-  setQuantity(user: User, dishId: string, quantity: number): CartView {
+  async setQuantity(user: User, dishId: string, quantity: number): Promise<CartView> {
     const dish = this.catalog.dish(dishId);
     if (!Number.isInteger(quantity) || quantity < 0) throw new DomainError('BAD_REQUEST', 'quantity must be an integer >= 0');
-    return tx(this.db, () => {
-      const current = this.db.prepare('SELECT quantity FROM cart_items WHERE user_id = ? AND dish_id = ?').get(user.id, dish.id) as any;
+    return tx(this.db, async () => {
+      await this.row(user.id, true);
+      const current = await this.db.get('SELECT quantity FROM cart_items WHERE user_id = ? AND dish_id = ?', user.id, dish.id);
       if (!current) throw new DomainError('NOT_FOUND', `${dish.name} (${dish.id}) is not in the cart`, 'Use add_to_cart to add it.');
       if (quantity === 0) {
-        this.db.prepare('DELETE FROM cart_items WHERE user_id = ? AND dish_id = ?').run(user.id, dish.id);
+        await this.db.run('DELETE FROM cart_items WHERE user_id = ? AND dish_id = ?', user.id, dish.id);
       } else {
-        if (quantity > current.quantity) this.assertCanAdd(user, dish);
-        this.assertQuantityAndBudget(user, dish, quantity);
-        this.db.prepare('UPDATE cart_items SET quantity = ? WHERE user_id = ? AND dish_id = ?').run(quantity, user.id, dish.id);
+        if (quantity > current.quantity) await this.assertCanAdd(user, dish);
+        await this.assertQuantityAndBudget(user, dish, quantity);
+        await this.db.run('UPDATE cart_items SET quantity = ? WHERE user_id = ? AND dish_id = ?', quantity, user.id, dish.id);
       }
-      const left = this.db.prepare('SELECT COUNT(*) AS n FROM cart_items WHERE user_id = ?').get(user.id) as any;
-      this.bump(user.id, left.n === 0 ? null : undefined);
+      const left = await this.db.get('SELECT COUNT(*) AS n FROM cart_items WHERE user_id = ?', user.id);
+      await this.bump(user.id, left.n === 0 ? null : undefined);
       return this.view(user);
     });
   }
 
-  private assertQuantityAndBudget(user: User, dish: Dish, newQty: number): void {
+  private async assertQuantityAndBudget(user: User, dish: Dish, newQty: number): Promise<void> {
     if (newQty > config.maxItemQuantity) {
       throw new DomainError('QUANTITY_LIMIT', `At most ${config.maxItemQuantity} of one dish per order.`);
     }
-    const others = this.items(user.id).filter((i) => i.dish.id !== dish.id);
+    const others = (await this.items(user.id)).filter((i) => i.dish.id !== dish.id);
     const total = others.reduce((s, i) => s + i.dish.price * i.quantity, 0) + dish.price * newQty;
-    const { max_total } = this.constraints(user.id);
+    const { max_total } = await this.constraints(user.id);
     if (max_total && total > max_total) {
       throw new DomainError('BUDGET_EXCEEDED', `That would make the total ${rupees(total)}, above the ${rupees(max_total)} budget set for this order.`, 'Pick a cheaper dish or a smaller quantity, or ask the user to raise the budget.', { would_be_total: total, max_total });
     }
@@ -233,14 +239,14 @@ export class CartService {
     }
   }
 
-  clear(userId: string, resetConstraints = false): void {
-    tx(this.db, () => {
-      this.db.prepare('DELETE FROM cart_items WHERE user_id = ?').run(userId);
-      this.row(userId);
+  async clear(userId: string, resetConstraints = false): Promise<void> {
+    await tx(this.db, async () => {
+      await this.row(userId, true);
+      await this.db.run('DELETE FROM cart_items WHERE user_id = ?', userId);
       if (resetConstraints) {
-        this.db.prepare("UPDATE carts SET max_total = NULL, extra_allergens = '[]', diet_override = NULL WHERE user_id = ?").run(userId);
+        await this.db.run("UPDATE carts SET max_total = NULL, extra_allergens = '[]', diet_override = NULL WHERE user_id = ?", userId);
       }
-      this.bump(userId, null);
+      await this.bump(userId, null);
     });
   }
 
@@ -248,8 +254,8 @@ export class CartService {
    * Stores constraints the user stated in conversation ("under 300", "no peanuts", "I'm vegetarian").
    * They can only make rules stricter than the profile: allergens are added, diet is tightened.
    */
-  setConstraints(user: User, input: { max_total?: number | null; exclude_allergens?: string[]; diet?: string | null }): OrderConstraints {
-    const current = this.constraints(user.id);
+  async setConstraints(user: User, input: { max_total?: number | null; exclude_allergens?: string[]; diet?: string | null }): Promise<OrderConstraints> {
+    const current = await this.constraints(user.id);
     const extra = normalizeAllergenList([...current.extra_allergens, ...(input.exclude_allergens ?? [])]);
     let diet = current.diet;
     if (input.diet) {
@@ -260,16 +266,14 @@ export class CartService {
     }
     const maxTotal = input.max_total === undefined ? current.max_total : input.max_total;
     if (maxTotal !== null && (!Number.isFinite(maxTotal) || maxTotal <= 0)) throw new DomainError('BAD_REQUEST', 'max_total must be positive');
-    this.row(user.id);
-    this.db
-      .prepare('UPDATE carts SET max_total = ?, extra_allergens = ?, diet_override = ?, updated_at = ? WHERE user_id = ?')
-      .run(maxTotal === null ? null : Math.floor(maxTotal), JSON.stringify(extra), diet, nowIso(), user.id);
+    await this.row(user.id);
+    await this.db.run('UPDATE carts SET max_total = ?, extra_allergens = ?, diet_override = ?, updated_at = ? WHERE user_id = ?', maxTotal === null ? null : Math.floor(maxTotal), JSON.stringify(extra), diet, nowIso(), user.id);
     return this.constraints(user.id);
   }
 
-  similarDishes(user: User, dishId: string, opts: { lessSpicy?: boolean; cheaper?: boolean; limit?: number }) {
+  async similarDishes(user: User, dishId: string, opts: { lessSpicy?: boolean; cheaper?: boolean; limit?: number }) {
     const dish = this.catalog.dish(dishId);
-    const rules = this.rules(user);
+    const rules = await this.rules(user);
     const cat = dishCategory(dish.name);
     return this.catalog
       .menuOf(dish.restaurant_id)

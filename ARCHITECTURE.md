@@ -14,7 +14,7 @@
                     │ /api/* REST ──────────────▶ Services: Catalog · Cart · Orders · Auth    │
                     │ /api/orders/stream (SSE) ◀── Order simulator (tick 1 s) ── EventEmitter │
                     │                                         ▼                               │
-                    │                              SQLite (node:sqlite, WAL)                  │
+                    │                 Postgres: Neon via pg (prod) · PGlite in-process (dev/test) │
                     └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -117,14 +117,14 @@ At placement each order gets a schedule, stored as JSON:
 
 The run speed is `SIM_SECONDS_PER_MINUTE` real seconds per simulated minute.
 
-Status is *materialised lazily*: every read (`track_order`, lists) and a 1 s ticker advance an order to whatever its schedule says. Each transition is written once (`UNIQUE(order_id, status)`) and emitted on an `EventEmitter`, which feeds the per-user SSE stream. Restarts lose nothing, because the schedule is in the database. Cancellation is allowed only in `PLACED`/`ACCEPTED`, and is re-checked after materialising so a stale read can't cancel a meal being cooked.
+Status is *materialised lazily*: every read (`track_order`, lists) advances an order to whatever its schedule says. Locally a 1 s ticker does it too; on serverless (Vercel), where nothing runs between requests, each open live-tracking stream advances its own user's orders every 2 s. Each transition is written once (`UNIQUE(order_id, status)`) and emitted on an `EventEmitter`, which feeds the per-user SSE stream. Restarts lose nothing, because the schedule is in the database. Cancellation is allowed only in `PLACED`/`ACCEPTED`; the cancelling `UPDATE` only applies if the status is still the one checked, so a concurrent step can't let a meal being cooked be cancelled. Events are emitted only after the transaction commits.
 
 ### 8. Auth and data model
 - **Passwords:** scrypt (N=16384) with a per-user salt. Login always runs scrypt, so timing doesn't reveal whether an account exists.
 - **Tokens:** `twg_` + 256-bit random. Only their **sha256** is stored. Kinds: `session` (30 days, also set as an httpOnly SameSite=Lax cookie for the web app), `mcp` (user-created, revocable) and `eval` (7 days).
 - **REST:** accepts cookie or bearer. **`/mcp`:** bearer only.
 - **Rate limits:** per IP on auth and eval-token endpoints, per user on Genie chat.
-- **Tables:** `users`, `api_tokens`, `restaurants`, `dishes`, `carts` (one per user, holds order-level constraints and a version), `cart_items`, `confirmations`, `orders`, `order_items` (price snapshot), `order_events`, `genie_threads`. Every cart, confirmation, order and thread has a `user_id`, and every query filters on it.
+- **Tables (Postgres):** `users`, `api_tokens`, `carts` (one per user, holds order-level constraints and a version), `cart_items`, `confirmations`, `orders`, `order_items` (price snapshot), `order_events`, `genie_threads`, plus the group tables. Restaurants and dishes are read-only and loaded into memory from `data/` (no catalog tables). Every cart, confirmation, order and thread has a `user_id`, and every query filters on it.
 
 ### 9. Web client
 Plain JS (`public/app.js`), with no build step and a strict CSP (`script-src 'self'`). All server text is HTML-escaped before a tiny markdown pass (bold/italic/line breaks), so restaurant names can't inject markup. Chat streams over `fetch` + SSE parsing, and order tracking uses `EventSource`.
@@ -148,7 +148,7 @@ A group order is a shared cart with one host. Each item is stored with the membe
 
 | Today | Production path |
 |---|---|
-| SQLite (`node:sqlite`), single instance | Postgres (Neon/Supabase). The SQL is plain and the schema ports directly. Confirmation claiming stays one conditional `UPDATE`. |
+| Postgres (Neon) for state; catalog in memory from `data/` | Done. Writes run in transactions that lock the user's cart row or the group row (`SELECT … FOR UPDATE`), so concurrent requests can't lose updates, overshoot a budget, or slip an item into an order after its preview. Confirmation claiming is one conditional `UPDATE`. |
 | In-process EventEmitter for SSE | Postgres `LISTEN/NOTIFY` or Redis pub/sub, so any instance can push to any client |
 | In-memory rate limiter | Redis or gateway rate limiting |
 | Bearer tokens for MCP | OAuth 2.1 (MCP authorization spec) so Claude/ChatGPT connectors can sign users in directly |

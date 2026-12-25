@@ -1,4 +1,5 @@
-import type { DB } from '../db/db.js';
+import fs from 'node:fs';
+import path from 'node:path';
 import { config } from '../config.js';
 import { baseDishName, dishCategory, isLightDish } from '../domain/categories.js';
 import { DomainError } from '../domain/errors.js';
@@ -101,19 +102,28 @@ export class Catalog {
   private dishes = new Map<string, Dish>();
   private byRestaurant = new Map<string, Dish[]>();
 
-  constructor(private db: DB) {
+  constructor(private dataDir = config.dataDir) {
     this.reload();
   }
 
+  /** Loads restaurants and dishes from data/*.json (read-only, so they live in memory, not the database). */
   reload(): void {
     this.restaurants.clear();
     this.dishes.clear();
     this.byRestaurant.clear();
-    for (const r of this.db.prepare('SELECT * FROM restaurants ORDER BY id').all() as any[]) {
-      this.restaurants.set(r.id, { ...r, is_open: !!r.is_open });
+    const read = (f: string) => JSON.parse(fs.readFileSync(path.join(this.dataDir, f), 'utf8')) as any[];
+    const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    for (const r of read('restaurants.json').sort(byId)) {
+      this.restaurants.set(r.id, {
+        id: r.id, name: r.name, city: r.city, cuisine: r.cuisine, description: r.description ?? '', lat: r.lat, lng: r.lng,
+        rating: r.rating, open_hours: r.open_hours, is_open: !!r.is_open, price_band: r.price_band,
+      });
     }
-    for (const d of this.db.prepare('SELECT * FROM dishes ORDER BY id').all() as any[]) {
-      const dish: Dish = { ...d, jain_friendly: !!d.jain_friendly, allergens: JSON.parse(d.allergens) };
+    for (const d of read('dishes.json').sort(byId)) {
+      const dish: Dish = {
+        id: d.id, restaurant_id: d.restaurant_id, name: d.name, veg_type: d.veg_type, jain_friendly: !!d.jain_friendly,
+        spice_level: d.spice_level, allergens: d.allergens ?? [], price: d.price, prep_minutes: d.prep_minutes, rating: d.rating,
+      };
       this.dishes.set(dish.id, dish);
       const list = this.byRestaurant.get(dish.restaurant_id) ?? [];
       list.push(dish);

@@ -1,5 +1,5 @@
-# One-click deploy on Render (Blueprint). The free plan has no persistent disk, so the SQLite
-# database resets on each deploy/restart; the catalog is re-seeded from data/ on boot.
+# One-click deploy on Render (Blueprint). Set DATABASE_URL (e.g. Neon) to keep users and orders;
+# without it the embedded Postgres resets on each deploy/restart (the free plan has no disk).
 services:
   - type: web
     name: twiggy-genie
@@ -11,7 +11,9 @@ services:
         value: production
       - key: GENIE_AGENT
         value: auto
-      - key: GROQ_API_KEY
+      - key: DATABASE_URL
+        sync: false
+      - key: OPENAI_API_KEY
         sync: false
       - key: PUBLIC_BASE_URL
         sync: false

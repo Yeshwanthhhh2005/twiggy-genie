@@ -19,12 +19,12 @@ Three pieces, one Node/TypeScript service:
 
 ```bash
 npm install
-npm run dev            # http://localhost:3000  (SQLite in ./var, catalog seeded on boot)
-npm test               # 50 tests: guardrails, auth, MCP contract over HTTP, Genie conversations
+npm run dev            # http://localhost:3000  (embedded Postgres in ./var/pgdata, no setup)
+npm test               # 61 tests: guardrails, auth, MCP contract over HTTP, Genie conversations, group orders
 npm run eval           # end-to-end eval over the sample intents (see Evals)
 ```
 
-Requires **Node ≥ 22.13**. It uses the built-in `node:sqlite`, so there are no native builds. Genie runs without any API key using its deterministic planner. To use an LLM instead, copy `.env.example` to `.env` and set one of `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, or `LLM_API_KEY` + `LLM_BASE_URL` + `LLM_MODEL` (any OpenAI-compatible endpoint with tool calling).
+Requires **Node ≥ 22.13**. Storage is Postgres: set `DATABASE_URL` for Neon (or any Postgres); without it, an embedded Postgres ([PGlite](https://pglite.dev)) runs in-process, so local runs and tests need nothing installed. Genie runs without any API key using its deterministic planner. To use an LLM instead, copy `.env.example` to `.env` and set one of `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, or `LLM_API_KEY` + `LLM_BASE_URL` + `LLM_MODEL` (any OpenAI-compatible endpoint with tool calling).
 
 ## Getting a test token
 
@@ -210,14 +210,28 @@ Per-intent tables and full transcripts: [`evals/results/`](evals/results/).
 
 ## Deploy
 
-Docker image (Node 22, SQLite on `/data`):
+### Vercel + Neon (recommended)
+
+The web app is served from `public/` by Vercel's CDN; `/api/*` and `/mcp` run as one serverless function ([`api/index.js`](api/index.js) → `src/serverless.ts`); users, carts and orders live in Neon Postgres.
+
+1. **Import the repo:** Vercel → *Add New… → Project* → pick this GitHub repo. Leave the build settings alone ([`vercel.json`](vercel.json) sets them).
+2. **Add the database:** in the project, *Storage → Create Database → Neon* (free), and connect it to the project. This sets `DATABASE_URL` for you. (Or create a database at neon.tech and paste its **pooled** connection string as `DATABASE_URL`.) The tables are created on first request.
+3. **Environment variables:** `OPENAI_API_KEY` (and optionally `LLM_MODEL=gpt-4o-mini`). Without a key, Genie uses its rules planner.
+4. **Deploy**, then check `https://<your-app>.vercel.app/api/health`: it should say `"db":"postgres"`.
+
+Notes:
+- Without `DATABASE_URL` the function refuses to start (HTTP 503 with a clear message) instead of silently using a per-instance throwaway database.
+- There is no background timer on serverless. Orders advance whenever they are read (`track_order`, the orders list), and an open live-tracking stream advances its user's orders every 2 s, so live tracking still works.
+- Function time limit is 300 s (Hobby plan). The live-tracking stream reconnects on its own after that.
+
+### Docker / Render
 
 ```bash
 docker build -t twiggy-genie .
-docker run -p 3000:3000 -e GROQ_API_KEY=... twiggy-genie
+docker run -p 3000:3000 -e OPENAI_API_KEY=... -e DATABASE_URL=postgres://... twiggy-genie
 ```
 
-**Render:** push this repo and create a Blueprint from `render.yaml` (free plan). The free plan has no persistent disk, so users and orders reset on redeploy. The catalog re-seeds on boot. Any Docker host works the same way (Railway, Fly.io, Cloud Run). Set `COOKIE_SECURE=true` (the default when `NODE_ENV=production`) behind HTTPS.
+Without `DATABASE_URL` the container uses the embedded Postgres (data lost on restart). **Render:** create a Blueprint from `render.yaml` and set `DATABASE_URL` to keep data across deploys. Set `COOKIE_SECURE=true` (the default when `NODE_ENV=production`) behind HTTPS.
 
 ## Configuration
 
@@ -225,6 +239,7 @@ See [`.env.example`](.env.example). The most useful settings:
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `DATABASE_URL` | _(unset)_ | Postgres connection string (Neon pooled URL). Unset: embedded PGlite in `DB_PATH` |
 | `GENIE_AGENT` | `auto` | `auto` (LLM if a key is set), `llm` or `rules` |
 | `HIGH_VALUE_THRESHOLD` | `2000` | Orders above this need a second confirmation |
 | `CONFIRMATION_TTL_SECONDS` | `300` | Lifetime of a preview's confirmation id |
@@ -237,9 +252,10 @@ See [`.env.example`](.env.example). The most useful settings:
 ```
 src/
   config.ts             env, LLM provider selection, city centres
-  db/db.ts              SQLite schema + idempotent seeding from data/
+  db/db.ts              Postgres schema, pg (Neon) or PGlite driver, transactions
+  serverless.ts         Vercel entry (api/index.js re-exports it)
   domain/               guardrails, injection sanitiser, ETA/geo, categories, errors
-  services/             auth (scrypt, hashed bearer tokens), catalog/search, cart, orders + simulator
+  services/             auth (scrypt, hashed bearer tokens), catalog/search (in memory, from data/), cart, orders + simulator, groups
   mcp/server.ts         MCP tools with input/output schemas (one server instance per request/user)
   agent/                Genie: orchestrator + confirmation gate, LLM agent, rules agent, parser, tool runner
   http/app.ts           REST API, /mcp transport, SSE streams, static web app
@@ -253,7 +269,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and trade-offs.
 
 ## Known limitations
 
-- **Single-instance by design.** SQLite storage, an in-memory rate limiter, and an in-process event bus for SSE. [ARCHITECTURE.md](ARCHITECTURE.md) covers the path to Postgres and a shared pub/sub.
+- **Per-instance pieces on serverless.** Storage is shared (Postgres), but the rate limiter and the live-update event bus are per instance. Live tracking still works because each stream polls the database for its own user's orders; a shared pub/sub (Postgres `LISTEN/NOTIFY`) would make it push-based.
 - **Bearer tokens only on MCP, no OAuth.** Claude Desktop needs `mcp-remote` with a header.
 - **The rules planner handles one dish per request.** Multi-dish orders ("idli and vada") take one dish at a time. The LLM planner can add several.
 - **Group orders:**

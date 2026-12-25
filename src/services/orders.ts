@@ -89,8 +89,8 @@ export class OrderService {
 
   // ---------------------------------------------------------------- preview
 
-  preview(user: User): PreviewView {
-    const cart = this.cart.view(user);
+  async preview(user: User): Promise<PreviewView> {
+    const cart = await this.cart.view(user);
     if (!cart.items.length || !cart.restaurant) throw new DomainError('CART_EMPTY', 'The cart is empty', 'Add dishes with add_to_cart first.');
     const blocked = cart.items.filter((i) => !i.allowed_for_you);
     if (blocked.length) {
@@ -110,12 +110,11 @@ export class OrderService {
     const id = `cnf_${crypto.randomBytes(16).toString('base64url')}`;
     const now = Date.now();
     const expiresAt = new Date(now + config.confirmationTtlSeconds * 1000).toISOString();
-    tx(this.db, () => {
+    const cartHash = await this.cart.hash(user);
+    await tx(this.db, async () => {
       // Only the most recent preview is valid.
-      this.db.prepare('UPDATE confirmations SET expires_at = ? WHERE user_id = ? AND group_id IS NULL AND used_at IS NULL AND expires_at > ?').run(new Date(now).toISOString(), user.id, new Date(now).toISOString());
-      this.db
-        .prepare('INSERT INTO confirmations (id,user_id,cart_hash,snapshot,total,requires_reconfirmation,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?)')
-        .run(id, user.id, this.cart.hash(user), JSON.stringify(cart), cart.total, requiresReconfirmation ? 1 : 0, new Date(now).toISOString(), expiresAt);
+      await this.db.run('UPDATE confirmations SET expires_at = ? WHERE user_id = ? AND group_id IS NULL AND used_at IS NULL AND expires_at > ?', new Date(now).toISOString(), user.id, new Date(now).toISOString());
+      await this.db.run('INSERT INTO confirmations (id,user_id,cart_hash,snapshot,total,requires_reconfirmation,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?)', id, user.id, cartHash, JSON.stringify(cart), cart.total, requiresReconfirmation ? 1 : 0, new Date(now).toISOString(), expiresAt);
     });
 
     return {
@@ -139,44 +138,49 @@ export class OrderService {
 
   // ---------------------------------------------------------------- place
 
-  place(user: User, confirmationId: string | undefined, userReconfirmed = false): OrderView {
+  async place(user: User, confirmationId: string | undefined, userReconfirmed = false): Promise<OrderView> {
     if (!confirmationId) {
       throw new DomainError('CONFIRMATION_REQUIRED', 'place_order needs a confirmation_id from preview_order.', 'Call preview_order, show it to the user, and wait for an explicit yes.');
     }
-    const conf = this.db.prepare('SELECT * FROM confirmations WHERE id = ?').get(String(confirmationId)) as any;
-    if (!conf || conf.user_id !== user.id) {
-      throw new DomainError('CONFIRMATION_INVALID', 'Unknown confirmation_id.', 'Call preview_order to get a fresh confirmation id.');
-    }
-    if (conf.group_id) {
-      throw new DomainError('CONFIRMATION_INVALID', 'This confirmation_id belongs to a group order.', 'Use place_group_order for group orders.');
-    }
-    if (conf.used_at) {
-      throw new DomainError('CONFIRMATION_USED', 'This confirmation_id was already used.', 'Use track_order for the existing order.', { order_id: conf.order_id });
-    }
-    if (Date.parse(conf.expires_at) <= Date.now()) {
-      throw new DomainError('CONFIRMATION_EXPIRED', 'This confirmation_id has expired or was replaced by a newer preview.', 'Call preview_order again and re-confirm with the user.');
-    }
-    if (conf.cart_hash !== this.cart.hash(user)) {
-      throw new DomainError('CART_CHANGED', 'The cart (or delivery address) changed after the preview.', 'Call preview_order again and show the new preview to the user.');
-    }
-    if (conf.requires_reconfirmation && !userReconfirmed) {
-      throw new DomainError('RECONFIRMATION_REQUIRED', `This order (${rupees(conf.total)}) needs a second explicit confirmation from the user.`, 'Tell the user the total and why, ask again, and only if they say yes call place_order with user_reconfirmed=true.');
-    }
+    const orderId = await tx(this.db, async () => {
+      // Lock the cart: nothing can change it between these checks and the commit.
+      await this.cart.lockUser(user.id);
+      const conf = await this.db.get('SELECT * FROM confirmations WHERE id = ?', String(confirmationId));
+      if (!conf || conf.user_id !== user.id) {
+        throw new DomainError('CONFIRMATION_INVALID', 'Unknown confirmation_id.', 'Call preview_order to get a fresh confirmation id.');
+      }
+      if (conf.group_id) {
+        throw new DomainError('CONFIRMATION_INVALID', 'This confirmation_id belongs to a group order.', 'Use place_group_order for group orders.');
+      }
+      if (conf.used_at) {
+        throw new DomainError('CONFIRMATION_USED', 'This confirmation_id was already used.', 'Use track_order for the existing order.', { order_id: conf.order_id });
+      }
+      if (Date.parse(conf.expires_at) <= Date.now()) {
+        throw new DomainError('CONFIRMATION_EXPIRED', 'This confirmation_id has expired or was replaced by a newer preview.', 'Call preview_order again and re-confirm with the user.');
+      }
+      if (conf.cart_hash !== (await this.cart.hash(user))) {
+        throw new DomainError('CART_CHANGED', 'The cart (or delivery address) changed after the preview.', 'Call preview_order again and show the new preview to the user.');
+      }
+      if (conf.requires_reconfirmation && !userReconfirmed) {
+        throw new DomainError('RECONFIRMATION_REQUIRED', `This order (${rupees(conf.total)}) needs a second explicit confirmation from the user.`, 'Tell the user the total and why, ask again, and only if they say yes call place_order with user_reconfirmed=true.');
+      }
 
-    const cart = this.cart.view(user);
-    // Re-validate everything at commit time.
-    for (const item of cart.items) this.cart.assertCanAdd(user, this.catalog.dish(item.dish_id));
-    const prep = Math.max(...cart.items.map((i) => i.prep_minutes));
-    const orderId = this.commitOrder(user.id, {
-      restaurantId: cart.restaurant!.restaurant_id,
-      confirmationId: conf.id,
-      total: cart.total,
-      prepMinutes: prep,
-      etaMinutes: cart.eta_minutes ?? prep,
-      deliveryAddress: user.address,
-      items: cart.items,
+      const cart = await this.cart.view(user);
+      // Re-validate everything at commit time.
+      for (const item of cart.items) await this.cart.assertCanAdd(user, this.catalog.dish(item.dish_id));
+      const prep = Math.max(...cart.items.map((i) => i.prep_minutes));
+      const id = await this.commitOrder(user.id, {
+        restaurantId: cart.restaurant!.restaurant_id,
+        confirmationId: conf.id,
+        total: cart.total,
+        prepMinutes: prep,
+        etaMinutes: cart.eta_minutes ?? prep,
+        deliveryAddress: user.address,
+        items: cart.items,
+      });
+      await this.cart.clear(user.id, true);
+      return id;
     });
-    this.cart.clear(user.id, true);
     return this.get(user, orderId);
   }
 
@@ -184,7 +188,7 @@ export class OrderService {
    * Claims the confirmation (single use, atomically) and writes the order with its simulated
    * lifecycle schedule. `extra` runs inside the same transaction (group orders mark the group placed).
    */
-  commitOrder(ownerId: string, d: OrderDraft, extra?: (orderId: string) => void): string {
+  async commitOrder(ownerId: string, d: OrderDraft, extra?: (orderId: string) => Promise<void>): Promise<string> {
     const placedAt = Date.now();
     const schedule: Partial<Record<OrderStatus, string>> = {};
     const ofd = Math.max(d.prepMinutes, 3);
@@ -192,32 +196,36 @@ export class OrderService {
     for (const s of LIFECYCLE) schedule[s] = new Date(placedAt + simMs(offsets[s])).toISOString();
     const orderId = `ORD-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
-    tx(this.db, () => {
-      const claimed = this.db.prepare('UPDATE confirmations SET used_at = ?, order_id = ? WHERE id = ? AND used_at IS NULL').run(nowIso(), orderId, d.confirmationId);
+    await tx(this.db, async () => {
+      const claimed = await this.db.run('UPDATE confirmations SET used_at = ?, order_id = ? WHERE id = ? AND used_at IS NULL', nowIso(), orderId, d.confirmationId);
       if (Number(claimed.changes) !== 1) throw new DomainError('CONFIRMATION_USED', 'This confirmation_id was already used.');
-      this.db
-        .prepare('INSERT INTO orders (id,user_id,restaurant_id,confirmation_id,total,delivery_address,eta_minutes,status,schedule,placed_at,group_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-        .run(orderId, ownerId, d.restaurantId, d.confirmationId, d.total, d.deliveryAddress, d.etaMinutes, 'PLACED', JSON.stringify(schedule), new Date(placedAt).toISOString(), d.groupId ?? null);
-      const ins = this.db.prepare('INSERT INTO order_items (order_id,dish_id,name,unit_price,quantity) VALUES (?,?,?,?,?)');
-      for (const i of d.items) ins.run(orderId, i.dish_id, i.name, i.unit_price, i.quantity);
-      const line = this.db.prepare('INSERT INTO group_order_lines (order_id,user_id,dish_id,name,unit_price,quantity) VALUES (?,?,?,?,?,?)');
-      for (const l of d.groupLines ?? []) line.run(orderId, l.user_id, l.dish_id, l.name, l.unit_price, l.quantity);
-      this.db.prepare('INSERT INTO order_events (order_id,status,at) VALUES (?,?,?)').run(orderId, 'PLACED', new Date(placedAt).toISOString());
-      extra?.(orderId);
+      await this.db.run('INSERT INTO orders (id,user_id,restaurant_id,confirmation_id,total,delivery_address,eta_minutes,status,schedule,placed_at,group_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)', orderId, ownerId, d.restaurantId, d.confirmationId, d.total, d.deliveryAddress, d.etaMinutes, 'PLACED', JSON.stringify(schedule), new Date(placedAt).toISOString(), d.groupId ?? null);
+      for (const i of d.items) {
+        await this.db.run('INSERT INTO order_items (order_id,dish_id,name,unit_price,quantity) VALUES (?,?,?,?,?)', orderId, i.dish_id, i.name, i.unit_price, i.quantity);
+      }
+      for (const l of d.groupLines ?? []) {
+        await this.db.run('INSERT INTO group_order_lines (order_id,user_id,dish_id,name,unit_price,quantity) VALUES (?,?,?,?,?,?)', orderId, l.user_id, l.dish_id, l.name, l.unit_price, l.quantity);
+      }
+      await this.db.run('INSERT INTO order_events (order_id,status,at) VALUES (?,?,?)', orderId, 'PLACED', new Date(placedAt).toISOString());
+      await extra?.(orderId);
     });
-    this.notify({ id: orderId, user_id: ownerId, group_id: d.groupId ?? null }, 'PLACED', new Date(placedAt).toISOString());
+    await this.notify({ id: orderId, user_id: ownerId, group_id: d.groupId ?? null }, 'PLACED', new Date(placedAt).toISOString());
     return orderId;
   }
 
   /** Everyone who should see live updates for an order: the owner, plus group members. */
-  private audience(row: { user_id: string; group_id?: string | null }): string[] {
+  private async audience(row: { user_id: string; group_id?: string | null }): Promise<string[]> {
     if (!row.group_id) return [row.user_id];
-    const members = this.db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(row.group_id) as any[];
+    const members = await this.db.all('SELECT user_id FROM group_members WHERE group_id = ?', row.group_id);
     return [...new Set([row.user_id, ...members.map((m) => m.user_id)])];
   }
 
-  private notify(row: { id: string; user_id: string; group_id?: string | null }, status: OrderStatus, at: string): void {
-    for (const uid of this.audience(row)) this.events.emit('order', { user_id: uid, order_id: row.id, status, at } satisfies OrderEvent);
+  private async notify(row: { id: string; user_id: string; group_id?: string | null }, status: OrderStatus, at: string): Promise<void> {
+    const audience = await this.audience(row);
+    // Emitted after commit, outside any transaction: listeners read the order back.
+    this.db.afterCommit(() => {
+      for (const uid of audience) this.events.emit('order', { user_id: uid, order_id: row.id, status, at } satisfies OrderEvent);
+    });
   }
 
   // ---------------------------------------------------------------- read
@@ -225,32 +233,30 @@ export class OrderService {
   /** Orders a user can see: their own, and group orders they were a member of. */
   private static readonly VISIBLE = `(o.user_id = ? OR o.group_id IN (SELECT group_id FROM group_members WHERE user_id = ?))`;
 
-  private orderRow(user: User, orderId?: string): any {
+  private async orderRow(user: User, orderId?: string): Promise<any> {
     const row = orderId
-      ? this.db.prepare(`SELECT o.* FROM orders o WHERE o.id = ? AND ${OrderService.VISIBLE}`).get(String(orderId).trim().toUpperCase(), user.id, user.id)
-      : this.db.prepare(`SELECT o.* FROM orders o WHERE ${OrderService.VISIBLE} ORDER BY o.placed_at DESC LIMIT 1`).get(user.id, user.id);
+      ? await this.db.get(`SELECT o.* FROM orders o WHERE o.id = ? AND ${OrderService.VISIBLE}`, String(orderId).trim().toUpperCase(), user.id, user.id)
+      : await this.db.get(`SELECT o.* FROM orders o WHERE ${OrderService.VISIBLE} ORDER BY o.placed_at DESC LIMIT 1`, user.id, user.id);
     if (!row) throw new DomainError('NOT_FOUND', orderId ? `Order ${orderId} not found` : 'You have no orders yet');
     return row;
   }
 
-  get(user: User, orderId?: string): OrderView {
-    const row = this.orderRow(user, orderId);
-    this.materialize(row);
-    return this.toView(this.orderRow(user, row.id), user);
+  async get(user: User, orderId?: string): Promise<OrderView> {
+    const row = await this.orderRow(user, orderId);
+    return this.toView(await this.materialize(row), user);
   }
 
-  list(user: User, limit = 10): OrderView[] {
-    const rows = this.db.prepare(`SELECT o.* FROM orders o WHERE ${OrderService.VISIBLE} ORDER BY o.placed_at DESC LIMIT ?`).all(user.id, user.id, Math.min(Math.max(limit, 1), 50)) as any[];
-    return rows.map((r) => {
-      this.materialize(r);
-      return this.toView(this.orderRow(user, r.id), user);
-    });
+  async list(user: User, limit = 10): Promise<OrderView[]> {
+    const rows = await this.db.all(`SELECT o.* FROM orders o WHERE ${OrderService.VISIBLE} ORDER BY o.placed_at DESC LIMIT ?`, user.id, user.id, Math.min(Math.max(limit, 1), 50));
+    const out: OrderView[] = [];
+    for (const r of rows) out.push(await this.toView(await this.materialize(r), user));
+    return out;
   }
 
-  private toView(row: any, viewer: User): OrderView {
+  private async toView(row: any, viewer: User): Promise<OrderView> {
     const schedule = JSON.parse(row.schedule) as Record<OrderStatus, string>;
-    const items = (this.db.prepare('SELECT dish_id,name,unit_price,quantity FROM order_items WHERE order_id = ?').all(row.id) as any[]).map((i) => ({ ...i, line_total: i.unit_price * i.quantity }));
-    const timeline = this.db.prepare('SELECT status, at FROM order_events WHERE order_id = ? ORDER BY id').all(row.id) as any[];
+    const items = (await this.db.all('SELECT dish_id,name,unit_price,quantity FROM order_items WHERE order_id = ? ORDER BY dish_id', row.id)).map((i) => ({ ...i, line_total: i.unit_price * i.quantity }));
+    const timeline = await this.db.all('SELECT status, at FROM order_events WHERE order_id = ? ORDER BY id', row.id);
     const status = row.status as OrderStatus;
     const terminal = status === 'DELIVERED' || status === 'CANCELLED';
     const remainingMs = terminal ? 0 : Math.max(0, Date.parse(schedule.DELIVERED) - Date.now());
@@ -270,18 +276,14 @@ export class OrderService {
       upcoming: terminal ? [] : LIFECYCLE.filter((s) => !timeline.some((t) => t.status === s)).map((s) => ({ status: s, expected_at: schedule[s] })),
       can_cancel: CANCELLABLE.includes(status) && row.user_id === viewer.id,
       cancel_reason: row.cancel_reason,
-      ...(row.group_id ? { group: this.groupSplit(row, viewer) } : {}),
+      ...(row.group_id ? { group: await this.groupSplit(row, viewer) } : {}),
     };
   }
 
-  private groupSplit(row: any, viewer: User): NonNullable<OrderView['group']> {
-    const lines = this.db
-      .prepare(
-        `SELECT l.user_id, u.name AS user_name, l.dish_id, l.name, l.unit_price, l.quantity FROM group_order_lines l
+  private async groupSplit(row: any, viewer: User): Promise<NonNullable<OrderView['group']>> {
+    const lines = await this.db.all(`SELECT l.user_id, u.name AS user_name, l.dish_id, l.name, l.unit_price, l.quantity FROM group_order_lines l
          JOIN users u ON u.id = l.user_id LEFT JOIN group_members m ON m.group_id = ? AND m.user_id = l.user_id
-         WHERE l.order_id = ? ORDER BY l.user_id = ? DESC, m.joined_at, l.user_id, l.name`,
-      )
-      .all(row.group_id, row.id, row.user_id) as any[];
+         WHERE l.order_id = ? ORDER BY (l.user_id = ?) DESC, m.joined_at, l.user_id, l.name`, row.group_id, row.id, row.user_id);
     type Share = NonNullable<OrderView['group']>['split'][number];
     const byUser = new Map<string, Share>();
     const names = new Map<string, string>();
@@ -304,60 +306,80 @@ export class OrderService {
 
   // ---------------------------------------------------------------- cancel
 
-  cancel(user: User, orderId: string, reason?: string): OrderView {
-    const row = this.orderRow(user, orderId);
+  async cancel(user: User, orderId: string, reason?: string): Promise<OrderView> {
+    const row = await this.orderRow(user, orderId);
     if (row.user_id !== user.id) {
       throw new DomainError('FORBIDDEN', 'Only the host of a group order can cancel it.', 'Ask the host to cancel it.');
     }
-    this.materialize(row);
-    const fresh = this.orderRow(user, row.id);
+    const fresh = await this.materialize(row);
     if (!CANCELLABLE.includes(fresh.status)) {
       throw new DomainError('CANNOT_CANCEL', `Order ${fresh.id} is ${fresh.status} and can no longer be cancelled.`, 'Orders can be cancelled only before the restaurant starts preparing them (PLACED or ACCEPTED).');
     }
     const at = nowIso();
-    tx(this.db, () => {
-      this.db.prepare("UPDATE orders SET status = 'CANCELLED', cancelled_at = ?, cancel_reason = ? WHERE id = ?").run(at, (reason ?? 'Cancelled by user').slice(0, 200), fresh.id);
-      this.db.prepare('INSERT OR IGNORE INTO order_events (order_id,status,at) VALUES (?,?,?)').run(fresh.id, 'CANCELLED', at);
+    const done = await tx(this.db, async () => {
+      // Only cancel from the status we checked: if the simulator moved it on meanwhile, refuse.
+      const res = await this.db.run("UPDATE orders SET status = 'CANCELLED', cancelled_at = ?, cancel_reason = ? WHERE id = ? AND status = ?", at, (reason ?? 'Cancelled by user').slice(0, 200), fresh.id, fresh.status);
+      if (res.changes !== 1) return false;
+      await this.db.run('INSERT INTO order_events (order_id,status,at) VALUES (?,?,?) ON CONFLICT DO NOTHING', fresh.id, 'CANCELLED', at);
+      return true;
     });
-    this.notify(fresh, 'CANCELLED', at);
+    if (!done) {
+      const now = await this.orderRow(user, fresh.id);
+      throw new DomainError('CANNOT_CANCEL', `Order ${now.id} is ${now.status} and can no longer be cancelled.`, 'Orders can be cancelled only before the restaurant starts preparing them (PLACED or ACCEPTED).');
+    }
+    await this.notify(fresh, 'CANCELLED', at);
     return this.get(user, fresh.id);
   }
 
   // ---------------------------------------------------------------- simulator
 
-  /** Advances an order to whatever status its schedule says it should be in now. */
-  private materialize(row: any, now = Date.now()): void {
-    if (row.status === 'DELIVERED' || row.status === 'CANCELLED') return;
+  /**
+   * Advances an order to whatever status its schedule says it should be in now, and returns the
+   * current row. Runs on every read, so orders progress even where no background timer runs
+   * (serverless); the timer in start() only makes live updates arrive without a read.
+   */
+  private async materialize(row: any, now = Date.now()): Promise<any> {
+    if (row.status === 'DELIVERED' || row.status === 'CANCELLED') return row;
     const schedule = JSON.parse(row.schedule) as Record<OrderStatus, string>;
     const currentIdx = LIFECYCLE.indexOf(row.status);
     const due = LIFECYCLE.filter((s, i) => i > currentIdx && Date.parse(schedule[s]) <= now);
-    if (!due.length) return;
+    if (!due.length) return row;
     const fired: OrderEvent[] = [];
-    tx(this.db, () => {
-      const still = this.db.prepare('SELECT status FROM orders WHERE id = ?').get(row.id) as any;
-      if (still.status !== row.status) return; // someone else advanced or cancelled it
+    const current = await tx(this.db, async () => {
+      const still = await this.db.get('SELECT * FROM orders WHERE id = ? FOR UPDATE', row.id);
+      if (still.status !== row.status) return still; // someone else advanced or cancelled it
       for (const s of due) {
-        const res = this.db.prepare('INSERT OR IGNORE INTO order_events (order_id,status,at) VALUES (?,?,?)').run(row.id, s, schedule[s]);
-        if (Number(res.changes) === 1) fired.push({ user_id: row.user_id, order_id: row.id, status: s, at: schedule[s] });
+        const res = await this.db.run('INSERT INTO order_events (order_id,status,at) VALUES (?,?,?) ON CONFLICT DO NOTHING', row.id, s, schedule[s]);
+        if (res.changes === 1) fired.push({ user_id: row.user_id, order_id: row.id, status: s, at: schedule[s] });
       }
-      this.db.prepare('UPDATE orders SET status = ? WHERE id = ?').run(due[due.length - 1], row.id);
+      await this.db.run('UPDATE orders SET status = ? WHERE id = ?', due[due.length - 1], row.id);
+      return { ...still, status: due[due.length - 1] };
     });
-    for (const e of fired) this.notify(row, e.status, e.at);
+    for (const e of fired) await this.notify(row, e.status, e.at);
+    return current;
   }
 
-  tick(): void {
-    const active = this.db.prepare("SELECT * FROM orders WHERE status NOT IN ('DELIVERED','CANCELLED')").all() as any[];
-    for (const row of active) this.materialize(row);
+  /** Advances every active order (the local background timer). */
+  async tick(): Promise<void> {
+    const active = await this.db.all("SELECT * FROM orders WHERE status NOT IN ('DELIVERED','CANCELLED')");
+    for (const row of active) await this.materialize(row);
+  }
+
+  /** Advances the active orders one user can see (used by the live stream where no timer runs). */
+  async tickFor(user: User): Promise<void> {
+    const active = await this.db.all(`SELECT o.* FROM orders o WHERE ${OrderService.VISIBLE} AND o.status NOT IN ('DELIVERED','CANCELLED')`, user.id, user.id);
+    for (const row of active) await this.materialize(row);
   }
 
   start(): void {
     if (this.timer) return;
+    let running = false;
     this.timer = setInterval(() => {
-      try {
-        this.tick();
-      } catch (e) {
-        console.error('[simulator]', e);
-      }
+      if (running) return;
+      running = true;
+      this.tick()
+        .catch((e) => console.error('[simulator]', e))
+        .finally(() => (running = false));
     }, config.simTickMs);
     this.timer.unref();
   }
@@ -370,25 +392,19 @@ export class OrderService {
   // ---------------------------------------------------------------- memory (G2)
 
   /** "Your usual": the restaurant ordered from most often, with its most-ordered dishes. */
-  usual(user: User) {
-    const top = this.db
-      .prepare("SELECT restaurant_id, COUNT(*) AS n, MAX(placed_at) AS last FROM orders WHERE user_id = ? AND status != 'CANCELLED' GROUP BY restaurant_id ORDER BY n DESC, last DESC LIMIT 1")
-      .get(user.id) as any;
+  async usual(user: User) {
+    const top = await this.db.get("SELECT restaurant_id, COUNT(*) AS n, MAX(placed_at) AS last_at FROM orders WHERE user_id = ? AND status != 'CANCELLED' GROUP BY restaurant_id ORDER BY n DESC, last_at DESC LIMIT 1", user.id);
     if (!top) return null;
-    const items = this.db
-      .prepare(`SELECT oi.dish_id, oi.name, SUM(oi.quantity) AS qty, COUNT(*) AS times FROM order_items oi JOIN orders o ON o.id = oi.order_id
-        WHERE o.user_id = ? AND o.restaurant_id = ? AND o.status != 'CANCELLED' GROUP BY oi.dish_id ORDER BY times DESC, qty DESC LIMIT 3`)
-      .all(user.id, top.restaurant_id) as any[];
-    const last = this.db
-      .prepare("SELECT id FROM orders WHERE user_id = ? AND restaurant_id = ? AND status != 'CANCELLED' ORDER BY placed_at DESC LIMIT 1")
-      .get(user.id, top.restaurant_id) as any;
-    const lastItems = this.db.prepare('SELECT dish_id, name, quantity FROM order_items WHERE order_id = ?').all(last.id) as any[];
+    const items = await this.db.all(`SELECT oi.dish_id, oi.name, SUM(oi.quantity) AS qty, COUNT(*) AS times FROM order_items oi JOIN orders o ON o.id = oi.order_id
+        WHERE o.user_id = ? AND o.restaurant_id = ? AND o.status != 'CANCELLED' GROUP BY oi.dish_id, oi.name ORDER BY times DESC, qty DESC, oi.dish_id LIMIT 3`, user.id, top.restaurant_id);
+    const last = await this.db.get("SELECT id FROM orders WHERE user_id = ? AND restaurant_id = ? AND status != 'CANCELLED' ORDER BY placed_at DESC LIMIT 1", user.id, top.restaurant_id);
+    const lastItems = await this.db.all('SELECT dish_id, name, quantity FROM order_items WHERE order_id = ? ORDER BY dish_id', last.id);
     const r = this.catalog.restaurant(top.restaurant_id);
     return {
       restaurant_id: r.id,
       restaurant_name: r.name,
       orders_count: top.n,
-      last_ordered_at: top.last,
+      last_ordered_at: top.last_at,
       favourite_dishes: items.map((i) => ({ dish_id: i.dish_id, name: i.name, times_ordered: i.times })),
       last_order_items: lastItems,
       accepting_orders: this.catalog.acceptingOrders(r),

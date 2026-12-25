@@ -3,7 +3,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { createApp } from '../src/http/app.js';
 import { createServices } from '../src/services/index.js';
 
-const services = createServices(':memory:');
+const services = await createServices(':memory:');
 services.orders.start();
 const { app } = createApp(services, {});
 const server = app.listen(0);

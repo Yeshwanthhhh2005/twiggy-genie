@@ -14,9 +14,9 @@ export interface Services {
   groups: GroupService;
 }
 
-export function createServices(dbPath?: string): Services {
-  const db = openDb(dbPath);
-  const catalog = new Catalog(db);
+export async function createServices(dbPath?: string): Promise<Services> {
+  const db = await openDb(dbPath);
+  const catalog = new Catalog();
   const auth = new AuthService(db);
   const cart = new CartService(db, catalog);
   const orders = new OrderService(db, catalog, cart);

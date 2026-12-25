@@ -12,7 +12,7 @@ FROM node:22-slim
 WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
-    DB_PATH=/data/twiggy.db
+    DB_PATH=/data/pgdata
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./

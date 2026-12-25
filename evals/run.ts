@@ -72,7 +72,7 @@ async function startLocal(): Promise<{ base: string; stop: () => void; agent: st
   const { createServices } = await import('../src/services/index.js');
   const { createApp } = await import('../src/http/app.js');
   const { Genie } = await import('../src/agent/genie.js');
-  const services = createServices(':memory:');
+  const services = await createServices(':memory:');
   services.orders.start();
   const genie = new Genie(services, { agent: agentMode });
   const { app } = createApp(services, { genie });

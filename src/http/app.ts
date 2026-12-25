@@ -83,11 +83,15 @@ export function createApp(services: Services, opts: { genie?: Genie } = {}) {
   /** Web and REST: session cookie or bearer token. */
   const requireUser = (req: Request, _res: Response, next: NextFunction) => {
     const token = bearer(req) ?? cookieToken(req);
-    const user = auth.authenticate(token);
-    if (!user) return next(new DomainError('UNAUTHORIZED', 'Sign in, or send Authorization: Bearer <token>'));
-    req.user = user;
-    req.token = token!;
-    next();
+    auth
+      .authenticate(token)
+      .then((user) => {
+        if (!user) return next(new DomainError('UNAUTHORIZED', 'Sign in, or send Authorization: Bearer <token>'));
+        req.user = user;
+        req.token = token!;
+        next();
+      })
+      .catch(next);
   };
 
   // ---------------------------------------------------------------- MCP (Streamable HTTP, stateless)
@@ -101,8 +105,14 @@ export function createApp(services: Services, opts: { genie?: Genie } = {}) {
     next();
   };
   app.use('/mcp', mcpCors);
-  app.post('/mcp', express.json({ limit: '256kb' }), async (req, res) => {
-    const user = auth.authenticate(bearer(req));
+  app.post('/mcp', express.json({ limit: '256kb' }), wrap(async (req, res) => {
+    let user: User | null;
+    try {
+      user = await auth.authenticate(bearer(req));
+    } catch (e) {
+      console.error('[mcp] auth', e);
+      return res.status(503).json({ jsonrpc: '2.0', error: { code: -32603, message: 'Temporarily unavailable, retry shortly' }, id: req.body?.id ?? null });
+    }
     if (!user) {
       res.setHeader('WWW-Authenticate', 'Bearer realm="twiggy", error="invalid_token", error_description="Get a token from POST /api/eval/token or your Twiggy profile page"');
       return res.status(401).json({ jsonrpc: '2.0', error: { code: -32001, message: 'Unauthorized: missing or invalid bearer token' }, id: req.body?.id ?? null });
@@ -120,7 +130,7 @@ export function createApp(services: Services, opts: { genie?: Genie } = {}) {
       console.error('[mcp]', e);
       if (!res.headersSent) res.status(500).json({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null });
     }
-  });
+  }));
   const mcpNoSession = (_req: Request, res: Response) =>
     res.status(405).setHeader('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed: this server is stateless, use POST' }, id: null });
   app.get('/mcp', mcpNoSession);
@@ -130,51 +140,51 @@ export function createApp(services: Services, opts: { genie?: Genie } = {}) {
   const api = express.Router();
   api.use(express.json({ limit: '64kb' }));
 
-  api.get('/health', (_req, res) => res.json({ ok: true, ...catalog.stats, agent: genie.agentFor().name }));
+  api.get('/health', (_req, res) => res.json({ ok: true, ...catalog.stats, agent: genie.agentFor().name, db: services.db.kind }));
 
   // Auth
-  api.post('/auth/signup', rateLimit('auth', 20, 60_000), wrap((req, res) => {
-    const { user, token } = auth.signup(req.body);
+  api.post('/auth/signup', rateLimit('auth', 20, 60_000), wrap(async (req, res) => {
+    const { user, token } = await auth.signup(req.body);
     setSessionCookie(res, token);
     res.status(201).json({ user: publicUser(user), token });
   }));
-  api.post('/auth/login', rateLimit('auth', 20, 60_000), wrap((req, res) => {
-    const { user, token } = auth.login(req.body);
+  api.post('/auth/login', rateLimit('auth', 20, 60_000), wrap(async (req, res) => {
+    const { user, token } = await auth.login(req.body);
     setSessionCookie(res, token);
     res.json({ user: publicUser(user), token });
   }));
   // One-click demo account for reviewers: a fresh user with the chosen profile, signed in via cookie.
-  api.post('/auth/demo', rateLimit('auth', 20, 60_000), wrap((req, res) => {
-    const { user } = auth.createEvalUser({ name: 'Demo Diner', ...(req.body ?? {}) });
-    const token = auth.issueToken(user.id, 'session');
+  api.post('/auth/demo', rateLimit('auth', 20, 60_000), wrap(async (req, res) => {
+    const { user } = await auth.createEvalUser({ name: 'Demo Diner', ...(req.body ?? {}) });
+    const token = await auth.issueToken(user.id, 'session');
     setSessionCookie(res, token);
     res.status(201).json({ user: publicUser(user), token });
   }));
-  api.post('/auth/logout', requireUser, wrap((req, res) => {
-    auth.revokeToken(req.token!);
+  api.post('/auth/logout', requireUser, wrap(async (req, res) => {
+    await auth.revokeToken(req.token!);
     res.clearCookie(COOKIE, { path: '/' });
     res.json({ ok: true });
   }));
 
   // Contract for automated tests: fresh user with a profile -> bearer token usable on /mcp.
-  api.post('/eval/token', rateLimit('eval', 120, 60_000), wrap((req, res) => {
+  api.post('/eval/token', rateLimit('eval', 120, 60_000), wrap(async (req, res) => {
     if (!config.evalTokenEnabled) throw new DomainError('FORBIDDEN', 'Eval tokens are disabled on this deployment');
-    const { user, token } = auth.createEvalUser(req.body ?? {});
+    const { user, token } = await auth.createEvalUser(req.body ?? {});
     res.status(201).json({ token, user: publicUser(user) });
   }));
 
   // Profile
-  api.get('/me', requireUser, (req, res) => res.json({ user: publicUser(req.user!), usual: orders.usual(req.user!) }));
-  api.patch('/me', requireUser, wrap((req, res) => res.json({ user: publicUser(auth.updateProfile(req.user!.id, req.body)) })));
-  api.get('/me/mcp-tokens', requireUser, (req, res) => res.json({ tokens: auth.listMcpTokens(req.user!.id) }));
-  api.post('/me/mcp-tokens', requireUser, wrap((req, res) => {
+  api.get('/me', requireUser, wrap(async (req, res) => res.json({ user: publicUser(req.user!), usual: await orders.usual(req.user!) })));
+  api.patch('/me', requireUser, wrap(async (req, res) => res.json({ user: publicUser(await auth.updateProfile(req.user!.id, req.body)) })));
+  api.get('/me/mcp-tokens', requireUser, wrap(async (req, res) => res.json({ tokens: await auth.listMcpTokens(req.user!.id) })));
+  api.post('/me/mcp-tokens', requireUser, wrap(async (req, res) => {
     const label = z.object({ label: z.string().trim().max(60).optional() }).parse(req.body ?? {}).label ?? 'MCP client';
-    res.status(201).json({ token: auth.issueToken(req.user!.id, 'mcp', label), label });
+    res.status(201).json({ token: await auth.issueToken(req.user!.id, 'mcp', label), label });
   }));
-  api.delete('/me/mcp-tokens/:id', requireUser, (req, res) => {
-    auth.revokeTokenById(req.user!.id, req.params.id);
+  api.delete('/me/mcp-tokens/:id', requireUser, wrap(async (req, res) => {
+    await auth.revokeTokenById(req.user!.id, req.params.id);
     res.json({ ok: true });
-  });
+  }));
 
   // Catalog
   const searchQuery = z.object({
@@ -191,97 +201,113 @@ export function createApp(services: Services, opts: { genie?: Genie } = {}) {
     sort: z.enum(['relevance', 'rating', 'eta', 'price']).optional(),
     limit: z.coerce.number().int().min(1).max(20).optional(),
   });
-  api.get('/restaurants', requireUser, wrap((req, res) => {
+  api.get('/restaurants', requireUser, wrap(async (req, res) => {
     const q = searchQuery.parse(req.query);
-    res.json(catalog.search(req.user!, cart.rules(req.user!), { ...q, query: q.q, max_eta_minutes: q.max_eta }));
+    res.json(catalog.search(req.user!, await cart.rules(req.user!), { ...q, query: q.q, max_eta_minutes: q.max_eta }));
   }));
-  api.get('/restaurants/:id/menu', requireUser, wrap((req, res) => res.json(catalog.menu(req.user!, cart.rules(req.user!), req.params.id))));
+  api.get('/restaurants/:id/menu', requireUser, wrap(async (req, res) => res.json(catalog.menu(req.user!, await cart.rules(req.user!), req.params.id))));
 
   // Cart
-  api.get('/cart', requireUser, (req, res) => res.json(cart.view(req.user!)));
-  api.post('/cart/items', requireUser, wrap((req, res) => {
+  api.get('/cart', requireUser, wrap(async (req, res) => res.json(await cart.view(req.user!))));
+  api.post('/cart/items', requireUser, wrap(async (req, res) => {
     const b = z.object({ dish_id: z.string(), quantity: z.number().int().min(1).default(1), replace_cart: z.boolean().optional() }).parse(req.body);
-    res.json(cart.add(req.user!, b.dish_id, b.quantity, b.replace_cart ?? false));
+    res.json(await cart.add(req.user!, b.dish_id, b.quantity, b.replace_cart ?? false));
   }));
-  api.patch('/cart/items/:dishId', requireUser, wrap((req, res) => {
+  api.patch('/cart/items/:dishId', requireUser, wrap(async (req, res) => {
     const b = z.object({ quantity: z.number().int().min(0) }).parse(req.body);
-    res.json(cart.setQuantity(req.user!, req.params.dishId, b.quantity));
+    res.json(await cart.setQuantity(req.user!, req.params.dishId, b.quantity));
   }));
-  api.delete('/cart', requireUser, (req, res) => {
-    cart.clear(req.user!.id);
-    res.json(cart.view(req.user!));
-  });
-  api.post('/cart/constraints', requireUser, wrap((req, res) => res.json(cart.setConstraints(req.user!, req.body ?? {}))));
+  api.delete('/cart', requireUser, wrap(async (req, res) => {
+    await cart.clear(req.user!.id);
+    res.json(await cart.view(req.user!));
+  }));
+  api.post('/cart/constraints', requireUser, wrap(async (req, res) => res.json(await cart.setConstraints(req.user!, req.body ?? {}))));
 
   // Orders
-  api.post('/orders/preview', requireUser, wrap((req, res) => res.json(orders.preview(req.user!))));
-  api.post('/orders', requireUser, wrap((req, res) => {
+  api.post('/orders/preview', requireUser, wrap(async (req, res) => res.json(await orders.preview(req.user!))));
+  api.post('/orders', requireUser, wrap(async (req, res) => {
     const b = z.object({ confirmation_id: z.string().optional(), user_reconfirmed: z.boolean().optional() }).parse(req.body ?? {});
-    res.status(201).json(orders.place(req.user!, b.confirmation_id, b.user_reconfirmed ?? false));
+    res.status(201).json(await orders.place(req.user!, b.confirmation_id, b.user_reconfirmed ?? false));
   }));
-  api.get('/orders', requireUser, (req, res) => res.json({ orders: orders.list(req.user!, Number(req.query.limit) || 10) }));
+  api.get('/orders', requireUser, wrap(async (req, res) => res.json({ orders: await orders.list(req.user!, Number(req.query.limit) || 10) })));
 
   // Live order updates (G3): Server-Sent Events for the signed-in user's orders.
   api.get('/orders/stream', requireUser, (req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.write(': connected\n\n');
-    const userId = req.user!.id;
+    const user = req.user!;
+    let closed = false;
     const onEvent = (e: OrderEvent) => {
-      if (e.user_id !== userId) return;
-      try {
-        const order = orders.get(req.user!, e.order_id);
-        res.write(`event: order\ndata: ${JSON.stringify({ ...e, order })}\n\n`);
-      } catch {
-        /* order vanished */
-      }
+      if (e.user_id !== user.id || closed) return;
+      orders
+        .get(user, e.order_id)
+        .then((order) => {
+          if (!closed) res.write(`event: order\ndata: ${JSON.stringify({ ...e, order })}\n\n`);
+        })
+        .catch(() => {
+          /* order vanished */
+        });
     };
     orders.events.on('order', onEvent);
+    // Serverless has no background simulator, so the stream itself advances this user's orders
+    // (each step is emitted once, through the listener above). Harmless where the timer runs too.
+    let ticking = false;
+    const tick = setInterval(() => {
+      if (ticking || closed) return;
+      ticking = true;
+      orders
+        .tickFor(user)
+        .catch((e) => console.error('[stream] tick', e))
+        .finally(() => (ticking = false));
+    }, config.streamTickMs);
     const ping = setInterval(() => res.write(': ping\n\n'), 20_000);
     req.on('close', () => {
+      closed = true;
       clearInterval(ping);
+      clearInterval(tick);
       orders.events.off('order', onEvent);
     });
   });
-  api.get('/orders/:id', requireUser, wrap((req, res) => res.json(orders.get(req.user!, req.params.id))));
-  api.post('/orders/:id/cancel', requireUser, wrap((req, res) => {
+  api.get('/orders/:id', requireUser, wrap(async (req, res) => res.json(await orders.get(req.user!, req.params.id))));
+  api.post('/orders/:id/cancel', requireUser, wrap(async (req, res) => {
     const b = z.object({ reason: z.string().max(200).optional() }).parse(req.body ?? {});
-    res.json(orders.cancel(req.user!, req.params.id, b.reason));
+    res.json(await orders.cancel(req.user!, req.params.id, b.reason));
   }));
 
   // Genie
   // Group orders (same rules as the MCP tools: per-member safety checks, host-only preview/place).
   const groupId = z.object({ group_id: z.string().min(3).max(20) });
-  api.get('/groups/current', requireUser, (req, res) => res.json({ group: groups.current(req.user!) }));
-  api.post('/groups', requireUser, wrap((req, res) => {
+  api.get('/groups/current', requireUser, wrap(async (req, res) => res.json({ group: await groups.current(req.user!) })));
+  api.post('/groups', requireUser, wrap(async (req, res) => {
     const b = z.object({ name: z.string().max(60).optional(), restaurant_id: z.string().optional(), max_total: z.number().positive().optional() }).parse(req.body ?? {});
-    res.status(201).json(groups.create(req.user!, b));
+    res.status(201).json(await groups.create(req.user!, b));
   }));
-  api.post('/groups/join', requireUser, rateLimit('group-join', 30, 60_000, 'user'), wrap((req, res) => {
+  api.post('/groups/join', requireUser, rateLimit('group-join', 30, 60_000, 'user'), wrap(async (req, res) => {
     const b = z.object({ invite_code: z.string().min(3).max(20) }).parse(req.body ?? {});
-    res.json(groups.join(req.user!, b.invite_code));
+    res.json(await groups.join(req.user!, b.invite_code));
   }));
-  api.get('/groups/:id', requireUser, wrap((req, res) => res.json(groups.view(req.user!, groupId.parse({ group_id: req.params.id }).group_id))));
-  api.post('/groups/:id/items', requireUser, wrap((req, res) => {
+  api.get('/groups/:id', requireUser, wrap(async (req, res) => res.json(await groups.view(req.user!, groupId.parse({ group_id: req.params.id }).group_id))));
+  api.post('/groups/:id/items', requireUser, wrap(async (req, res) => {
     const b = z.object({ dish_id: z.string(), quantity: z.number().int().min(1).max(20).optional() }).parse(req.body ?? {});
-    res.json(groups.addItem(req.user!, req.params.id, b.dish_id, b.quantity ?? 1));
+    res.json(await groups.addItem(req.user!, req.params.id, b.dish_id, b.quantity ?? 1));
   }));
-  api.patch('/groups/:id/items/:dishId', requireUser, wrap((req, res) => {
+  api.patch('/groups/:id/items/:dishId', requireUser, wrap(async (req, res) => {
     const b = z.object({ quantity: z.number().int().min(0).max(20) }).parse(req.body ?? {});
-    res.json(groups.setItem(req.user!, req.params.id, req.params.dishId, b.quantity));
+    res.json(await groups.setItem(req.user!, req.params.id, req.params.dishId, b.quantity));
   }));
-  api.post('/groups/:id/leave', requireUser, wrap((req, res) => res.json(groups.leave(req.user!, req.params.id))));
-  api.delete('/groups/:id', requireUser, wrap((req, res) => res.json(groups.cancel(req.user!, req.params.id))));
-  api.post('/groups/:id/preview', requireUser, wrap((req, res) => res.json(groups.preview(req.user!, req.params.id))));
-  api.post('/groups/:id/place', requireUser, wrap((req, res) => {
+  api.post('/groups/:id/leave', requireUser, wrap(async (req, res) => res.json(await groups.leave(req.user!, req.params.id))));
+  api.delete('/groups/:id', requireUser, wrap(async (req, res) => res.json(await groups.cancel(req.user!, req.params.id))));
+  api.post('/groups/:id/preview', requireUser, wrap(async (req, res) => res.json(await groups.preview(req.user!, req.params.id))));
+  api.post('/groups/:id/place', requireUser, wrap(async (req, res) => {
     const b = z.object({ confirmation_id: z.string().optional(), user_reconfirmed: z.boolean().optional() }).parse(req.body ?? {});
-    res.status(201).json(groups.place(req.user!, req.params.id, b.confirmation_id, b.user_reconfirmed ?? false));
+    res.status(201).json(await groups.place(req.user!, req.params.id, b.confirmation_id, b.user_reconfirmed ?? false));
   }));
 
-  api.get('/genie/welcome', requireUser, (req, res) => res.json(genie.welcome(req.user!.id)));
-  api.get('/genie/threads/:id', requireUser, (req, res) => {
-    const t = genie.loadThread(req.user!.id, req.params.id);
+  api.get('/genie/welcome', requireUser, wrap(async (req, res) => res.json(await genie.welcome(req.user!.id))));
+  api.get('/genie/threads/:id', requireUser, wrap(async (req, res) => {
+    const t = await genie.loadThread(req.user!.id, req.params.id);
     res.json({ thread_id: t.id, history: t.state.history, pending: t.state.pending });
-  });
+  }));
   api.post('/genie/chat', requireUser, rateLimit('genie', 30, 60_000, 'user'), wrap(async (req, res) => {
     const b = z.object({ message: z.string().trim().min(1).max(2000), thread_id: z.string().max(64).optional(), stream: z.boolean().optional() }).parse(req.body);
     const wantsStream = b.stream !== false && (req.headers.accept ?? '').includes('text/event-stream');
