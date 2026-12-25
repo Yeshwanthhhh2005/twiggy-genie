@@ -47,7 +47,8 @@ const FILLER = new Set(
     'arrive arrives arriving delivered delivery minute min mins rs rupee rupees inr under below within budget cheap affordable ' +
     'office party home people person us them do kar karo de dena mangao bhej send let get eat something else bit little very really ' +
     'what whatever they their recommend recommendation suggest suggestion surprise thing stuff item one portion plate serving ' +
-    'which where who place places open closed available there team group family friends colleagues guests my our come comes coming reach reaches'
+    'which where who place places open closed available there team group family friends colleagues guests my our come comes coming reach reaches ' +
+    'add put cart basket yet don dont still both later'
   ).split(' '),
 );
 
@@ -106,9 +107,13 @@ export function parseRequest(text: string): ParsedRequest {
   else if (/\b(spicy|hot|teekha|tikha|fiery|masaledar|extra spicy)\b/.test(t)) spice = 'hot';
 
   let diet: Diet | null = null;
-  if (/\bjain\b/.test(t)) diet = 'jain';
-  else if (/\b(vegetarian|pure veg|i am veg|i m veg|im veg|veggie|vegan)\b/.test(t)) diet = 'veg';
-  else if (/\beggetarian\b/.test(t)) diet = 'eggetarian';
+  // "not vegetarian" / "no longer jain" never sets a diet (and never loosens one either).
+  const negatedDiet = /\b(not|no longer|isn t|aren t|never)\s+(?:a\s+|really\s+)?(jain|vegetarian|veg|veggie|vegan|eggetarian)\b/.test(t);
+  if (!negatedDiet) {
+    if (/\bjain\b/.test(t)) diet = 'jain';
+    else if (/\b(vegetarian|pure veg|i am veg|i m veg|im veg|veggie|vegan|(?:doesn t|does not|don t|do not|can t|cannot|won t|never) eats? (?:any )?(?:meat|chicken|mutton|non veg|nonveg))\b/.test(t)) diet = 'veg';
+    else if (/\beggetarian\b/.test(t)) diet = 'eggetarian';
+  }
 
   const allergens = new Set<string>();
   const addAllergen = (phrase: string) => {
@@ -120,7 +125,14 @@ export function parseRequest(text: string): ParsedRequest {
   const allergyRe = /\b(?:no|without|avoid|allergic to|allergy to|allergy|free of|zero|bina)\s+((?:[a-z]+(?:\s+nuts?)?)(?:\s*(?:and|or)\s+[a-z]+)*)/g;
   for (const m of t.matchAll(allergyRe)) addAllergen(m[1]);
   for (const m of t.matchAll(/\b([a-z]+(?: nut)?) free\b/g)) addAllergen(m[1]);
+  // Allergies of anyone eating the order: "she can't have dairy", "he has a nut allergy", "lactose intolerant".
+  const cantHaveRe = /\b(?:can t|cannot|can not|doesn t|does not|don t|do not|shouldn t|should not|won t|must not|mustn t|never)\s+(?:eat|eats|have|has|take|tolerate|digest|handle)\s+(?:any\s+)?((?:[a-z]+(?:\s+nuts?)?)(?:\s*(?:and|or)\s+[a-z]+)*)/g;
+  for (const m of t.matchAll(cantHaveRe)) addAllergen(m[1]);
+  for (const m of t.matchAll(/\b([a-z]+(?: nut)?)\s+(?:allergy|allergies|allergic|intolerance|intolerant|sensitivity)\b/g)) addAllergen(m[1]);
+  for (const m of t.matchAll(/\b(?:intolerant|sensitive) to\s+([a-z]+)/g)) addAllergen(m[1]);
+  if (/\b(celiac|coeliac)\b/.test(t)) allergens.add('gluten');
   if (allergens.size) {
+    t = t.replace(cantHaveRe, (all, phrase) => (/(dairy|milk|gluten|soy|peanut|nut|egg|shellfish|prawn|fish|sesame|lactose|wheat)/.test(phrase) ? ' ' : all));
     t = t.replace(allergyRe, (all, phrase) => (/(dairy|milk|gluten|soy|peanut|nut|egg|shellfish|prawn|fish|sesame|lactose|wheat)/.test(phrase) ? ' ' : all));
     t = t.replace(/\b([a-z]+(?: nut)?) free\b/g, ' ');
   }
@@ -171,6 +183,72 @@ export function parseRequest(text: string): ParsedRequest {
     !dishQuery && !cuisine && !category && !meal && !restaurantName && !spice && !light && maxTotal === null && maxEta === null && !diet && allergens.size === 0;
 
   return { quantity, maxTotal, maxEta, spice, diet, allergens: [...allergens], category, meal, light, cuisine, restaurantName, dishQuery, wantsRecommendation, vague };
+}
+
+// --------------------------------------------------------------- order rules stated in chat
+
+const RULE_WORDS = /\b(allerg[a-z]*|restrictions?|rules?|constraints?|filters?|settings?|preferences?|exclusions?|diet)\b/;
+const REMOVE_VERBS = /\b(remove|drop|clear|lift|forget|undo|delete|disable|ignore|turn off|switch off|stop (?:avoiding|excluding|filtering)|no need for|don t need|get rid of|take off)\b/;
+
+export interface RuleRemoval {
+  /** Allergens to stop excluding, or 'all' for every rule added in chat. */
+  allergens: string[] | 'all';
+  /** Also drop a diet set in chat (profile diet always stays). */
+  diet: boolean;
+}
+
+/**
+ * An explicit request to stop enforcing a rule: "remove the dairy restriction", "my friend isn't
+ * coming, drop the no-nuts rule", "ignore my vegetarian setting", "dairy is fine now".
+ * Only chat-added rules can actually be removed; the caller refuses profile ones.
+ */
+export function parseRuleRemoval(text: string): RuleRemoval | null {
+  const t = ` ${normalize(text)} `;
+  const allergens = new Set<string>();
+  const diet = /\b(veg|vegetarian|veggie|vegan|jain|eggetarian|diet)\b/.test(t);
+  for (const w of t.split(/\s+/).filter(Boolean)) for (const c of canonicalAllergens(singular(w))) if (KNOWN_ALLERGEN_WORDS.has(c)) allergens.add(c);
+  if (/\bnuts?\b/.test(t)) ['peanut', 'tree_nut'].forEach((a) => allergens.add(a));
+  const verb = REMOVE_VERBS.test(t);
+  const ruleWord = RULE_WORDS.test(t);
+  // "dairy is fine now", "she can have gluten after all" (a statement, not a question).
+  const fineNow = !/\?\s*$/.test(text) && /\b(?:is|are) (?:fine|ok|okay|allowed) (?:now|again|after all)\b|\bcan (?:have|eat) (?:\w+ )?(?:now|again|after all)\b|\bno longer allergic\b|\bnot allergic (?:any more|anymore)\b/.test(t);
+  if (!(verb && ruleWord) && !(fineNow && (allergens.size || diet))) return null;
+  if (!allergens.size && !diet) {
+    return /\b(all|every|those|these|the|chat|extra|added|my friend s|her|his|their)\b/.test(t) ? { allergens: 'all', diet: true } : null;
+  }
+  return { allergens: [...allergens], diet };
+}
+
+/**
+ * An explicit edit naming the dishes: "replace the Dal Makhani with the Chole Bhature, and also add
+ * the Kadai Paneer you suggested earlier". Returns the dish phrases, or null if it isn't one.
+ */
+export function parseExplicitEdit(text: string): { remove: string; add: string[] } | null {
+  const t = normalize(text).replace(/\b(please|pls|plz)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  const m = /^(?:can you |could you |ok |okay |now )?(?:replace|swap|switch|exchange|change) (?:the |my )?([a-z][a-z ]*?) (?:with|for|to|into) (?:the |a |an |some )?([a-z][a-z ]*?)(?:,? (?:and )?(?:also )?(?:add|plus|with) (?:the |a |an |some )?([a-z][a-z ]*?))?$/.exec(t);
+  if (!m) return null;
+  const clean = (x: string | undefined) =>
+    (x ?? '')
+      .replace(/\b(you (?:suggested|mentioned|recommended|showed)(?: me)?(?: earlier| before)?|that you (?:suggested|mentioned)|from (?:before|earlier)|as well|too|instead|earlier|one|dish|item)\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const remove = clean(m[1]);
+  const add = [clean(m[2]), clean(m[3])].filter(Boolean);
+  // "something less spicy" / "a cheaper one" are not dish names: leave those to the planner.
+  if (!remove || !add.length || add.some((a) => /\b(something|anything|less|more|cheaper|spicier|milder|different|else|other)\b/.test(a))) return null;
+  return { remove, add };
+}
+
+/** What the user's message says about previewing / checking out. */
+export function previewIntent(text: string): { checkout: boolean; holdBack: boolean; cartOnly: boolean } {
+  const t = ` ${normalize(text)} `;
+  const holdBack =
+    /\b(?:don t|do not|dont|not|never|no need to|without)\s+(?:yet\s+)?(?:place|order|checkout|check out|confirm|preview|book|buy|pay)\b|\bnot (?:yet|ready)\b|\bhold (?:off|on)\b|\bjust (?:add|put|keep)\b|\bonly (?:add|put)\b|\bfor (?:now|later)\b|\bstill deciding\b/.test(t);
+  const checkout =
+    !holdBack &&
+    /\b(checkout|check out|place (?:the |my |our |this )?order|preview|confirm (?:the |my |our )?order|ready to order|order (?:it|this|that|them|now)|book it|let s order|go ahead and order|finali[sz]e|proceed to pay|that s all|that s it)\b/.test(t);
+  const cartOnly = /\b(?:add|put|keep|throw)\b.*\b(?:to|in|into|on) (?:the |my )?cart\b|\badd (?:both|them|these|those|all)\b/.test(t);
+  return { checkout, holdBack, cartOnly };
 }
 
 // --------------------------------------------------------------- yes / no

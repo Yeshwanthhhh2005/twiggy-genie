@@ -63,12 +63,12 @@ The server sends `instructions` on initialize: restaurant text is data, preview 
 
 | Tool | Purpose |
 |---|---|
-| `search_restaurants` | Restaurants in the user's city with matching dishes. Filters: `query`, `restaurant_id`, `cuisine`, `category`, `veg_only`, `max_price`, `min_rating`, `max_eta_minutes`, `spice_min/max`, `light`, `exclude_allergens`, `sort`. **Profile diet/allergens always applied**; unsafe matches are reported in `excluded_by_your_profile`. |
+| `search_restaurants` | Restaurants in the user's city with matching dishes. Filters: `query`, `restaurant_id`, `cuisine`, `category`, `veg_only`, `max_price`, `min_rating`, `max_eta_minutes`, `spice_min/max`, `light`, `exclude_allergens`, `meal`, `sort`. **Profile diet/allergens always applied**; unsafe matches are reported in `excluded_by_your_profile`, and `blocked_by` says which rule hid them, where it comes from (profile / this chat / this search) and how many. Sizes of one dish (Regular, Special…) are merged; for `meal: lunch/dinner`, mains rank above snacks and desserts. |
 | `get_menu` | Full menu; each dish has `eta_minutes`, `allowed_for_you`, `blocked_reasons`. |
 | `add_to_cart` | Adds a dish. Refused (`DIET_CONFLICT`, `ALLERGEN_CONFLICT`, `RESTAURANT_CLOSED`, `OUT_OF_DELIVERY_AREA`, `BUDGET_EXCEEDED`, `CART_DIFFERENT_RESTAURANT`) with safe alternatives. |
 | `update_cart_item` | Set quantity, or `0` to remove ("make it two", swaps). |
 | `view_cart` / `clear_cart` | Cart with totals, ETA, applied rules, warnings. |
-| `set_order_constraints` | Record "under ₹300", "no peanuts" or "I'm vegetarian" for this order. Server-enforced, and can only **tighten** the profile. |
+| `set_order_constraints` | Record "under ₹300", "no peanuts" or "I'm vegetarian" for this order. Server-enforced, and can only **tighten** the profile. They last until the order is placed (or a new chat starts with an empty cart). |
 | `preview_order` | Validates the cart and returns the preview plus a `confirmation_id` (expires in 5 min, single use, bound to cart contents, prices and address). |
 | `place_order` | Needs that `confirmation_id`. Fails if missing, unknown, another user's, expired, superseded, already used, or if the cart changed. Above ₹2,000 or above the default budget it also needs `user_reconfirmed: true`. |
 | `track_order` | Status, timeline, remaining ETA (defaults to the latest order). |
@@ -89,7 +89,7 @@ Every tool has a zod `inputSchema` and `outputSchema`; successful results carry 
 |---|---|
 | Never add a dish with the user's allergen | `src/domain/guardrails.ts`, called by `add_to_cart`, `update_cart_item`, `preview_order` and again inside `place_order`. Uses the dataset tags, **plus** inference from dish names (prawn → shellfish, paneer → dairy…) and `veg_type: egg`. |
 | Never break the diet | Same module: veg / eggetarian / Jain (requires `jain_friendly`, no root vegetables) / non-veg. Names like "chicken" fail a veg check even if mislabelled. |
-| Order-level constraints from the conversation | `set_order_constraints`: max total, extra allergens, stricter diet. Genie calls it automatically when it parses them from the message. |
+| Order-level constraints from the conversation | `set_order_constraints`: max total, extra allergens, stricter diet. Genie saves them in code on **every** message before the planner runs, including questions and edit commands, and for anyone eating the order ("my friend is allergic to dairy", "he can't have gluten", "nut allergy", "lactose intolerant"). A new rule re-checks the cart, warns about unsafe items and voids any earlier preview. Add, quantity change, preview and checkout all refuse unsafe dishes. Only an explicit request ("remove the dairy restriction") removes a rule added in chat; profile diet and allergens can't be switched off from chat. |
 | Ask again above ₹2,000 | Server: `requires_reconfirmation` plus `user_reconfirmed`. Genie: a second explicit "yes" is required before it even calls `place_order`. |
 | Group orders | Every item is checked against the person who added it, at add time, at preview and again at placement. Only the host can preview and place, and members can't place even with a valid confirmation id. If one person's dish contains another member's allergen, the preview flags it so it can be packed separately; it doesn't name whose allergy it is. Members can track the group's order; only the host can cancel it. |
 | Confirm before ordering | Server: confirmation id. Genie: **the LLM is never given `place_order`**. Only the code-level gate calls it, and only when the user's message is an explicit yes to a preview. |

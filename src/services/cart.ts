@@ -30,7 +30,7 @@ export interface CartView {
   delivery_fee: number;
   total: number;
   eta_minutes: number | null;
-  constraints: { diet: Diet; allergens_excluded: string[]; max_total: number | null; default_budget: number | null };
+  constraints: { diet: Diet; allergens_excluded: string[]; max_total: number | null; default_budget: number | null; added_in_chat: { allergens: string[]; diet: Diet | null } };
   warnings: string[];
   version: number;
 }
@@ -65,10 +65,22 @@ export class CartService {
   /** Profile rules tightened by any constraints stated in the current conversation. */
   async rules(user: User): Promise<Rules> {
     const c = await this.constraints(user.id);
+    const profile = normalizeAllergenList(user.allergens);
+    const diet = stricterDiet(user.diet, c.diet);
     return {
-      diet: stricterDiet(user.diet, c.diet),
-      allergens: normalizeAllergenList([...user.allergens, ...c.extra_allergens]),
+      diet,
+      allergens: normalizeAllergenList([...profile, ...c.extra_allergens]),
+      sources: { diet: diet !== user.diet ? 'chat' : 'profile', chatAllergens: normalizeAllergenList(c.extra_allergens).filter((a) => !profile.includes(a)) },
     };
+  }
+
+  /** Dishes in the cart that break the current rules (profile + this order's chat rules). */
+  async unsafeItems(user: User): Promise<Array<{ dish_id: string; name: string; reasons: string[] }>> {
+    const rules = await this.rules(user);
+    return (await this.items(user.id))
+      .map(({ dish }) => ({ dish, v: checkDish(dish, rules) }))
+      .filter((x) => !x.v.allowed)
+      .map(({ dish, v }) => ({ dish_id: dish.id, name: dish.name, reasons: v.violations.map((x) => x.message) }));
   }
 
   private async items(userId: string): Promise<Array<{ dish: Dish; quantity: number }>> {
@@ -128,7 +140,7 @@ export class CartService {
       delivery_fee: 0,
       total,
       eta_minutes: eta,
-      constraints: { diet: rules.diet, allergens_excluded: rules.allergens, max_total: row.max_total, default_budget: user.default_budget },
+      constraints: { diet: rules.diet, allergens_excluded: rules.allergens, max_total: row.max_total, default_budget: user.default_budget, added_in_chat: { allergens: [...(rules.sources?.chatAllergens ?? [])], diet: rules.sources?.diet === 'chat' ? rules.diet : null } },
       warnings,
       version: row.version,
     };
@@ -214,7 +226,8 @@ export class CartService {
       if (quantity === 0) {
         await this.db.run('DELETE FROM cart_items WHERE user_id = ? AND dish_id = ?', user.id, dish.id);
       } else {
-        if (quantity > current.quantity) await this.assertCanAdd(user, dish);
+        // An unsafe dish may only be removed, never kept at another quantity.
+        if (quantity > current.quantity || !checkDish(dish, await this.rules(user)).allowed) await this.assertCanAdd(user, dish);
         await this.assertQuantityAndBudget(user, dish, quantity);
         await this.db.run('UPDATE cart_items SET quantity = ? WHERE user_id = ? AND dish_id = ?', quantity, user.id, dish.id);
       }
@@ -256,7 +269,9 @@ export class CartService {
    */
   async setConstraints(user: User, input: { max_total?: number | null; exclude_allergens?: string[]; diet?: string | null }): Promise<OrderConstraints> {
     const current = await this.constraints(user.id);
-    const extra = normalizeAllergenList([...current.extra_allergens, ...(input.exclude_allergens ?? [])]);
+    const profile = normalizeAllergenList(user.allergens);
+    // Profile allergens are always enforced; only record the ones this chat adds.
+    const extra = normalizeAllergenList([...current.extra_allergens, ...(input.exclude_allergens ?? [])]).filter((a) => !profile.includes(a));
     let diet = current.diet;
     if (input.diet) {
       const d = normalizeDiet(input.diet);
@@ -269,6 +284,37 @@ export class CartService {
     await this.row(user.id);
     await this.db.run('UPDATE carts SET max_total = ?, extra_allergens = ?, diet_override = ?, updated_at = ? WHERE user_id = ?', maxTotal === null ? null : Math.floor(maxTotal), JSON.stringify(extra), diet, nowIso(), user.id);
     return this.constraints(user.id);
+  }
+
+  /**
+   * Removes rules that were added in chat, and only those. Profile diet and allergens can never be
+   * relaxed here: they are reported back as `profile_kept` so the caller can point to Profile.
+   * Only call this on an explicit request from the user.
+   */
+  async relaxConstraints(user: User, input: { allergens?: string[] | 'all'; diet?: boolean }): Promise<{ removed_allergens: string[]; diet_cleared: Diet | null; profile_kept: { allergens: string[]; diet: Diet | null }; constraints: OrderConstraints }> {
+    return tx(this.db, async () => {
+      const row = await this.row(user.id, true);
+      const current: string[] = JSON.parse(row.extra_allergens);
+      const profile = normalizeAllergenList(user.allergens);
+      const asked = input.allergens === 'all' ? current : normalizeAllergenList(input.allergens ?? []);
+      const removed = asked.filter((a) => current.includes(a));
+      const extra = current.filter((a) => !removed.includes(a));
+      const dietCleared: Diet | null = input.diet && row.diet_override ? row.diet_override : null;
+      const profileDietKept: Diet | null = input.diet && user.diet !== 'nonveg' ? user.diet : null;
+      await this.db.run('UPDATE carts SET extra_allergens = ?, diet_override = ?, updated_at = ? WHERE user_id = ?', JSON.stringify(extra), dietCleared ? null : row.diet_override, nowIso(), user.id);
+      return {
+        removed_allergens: removed,
+        diet_cleared: dietCleared,
+        profile_kept: { allergens: input.allergens === 'all' ? [] : asked.filter((a) => profile.includes(a)), diet: profileDietKept },
+        constraints: { max_total: row.max_total, extra_allergens: extra, diet: dietCleared ? null : row.diet_override },
+      };
+    });
+  }
+
+  /** Forgets every rule stated in chat (budget, extra allergens, tighter diet). Profile rules are untouched. */
+  async resetChatConstraints(userId: string): Promise<boolean> {
+    const r = await this.db.run("UPDATE carts SET max_total = NULL, extra_allergens = '[]', diet_override = NULL, updated_at = ? WHERE user_id = ? AND (max_total IS NOT NULL OR extra_allergens <> '[]' OR diet_override IS NOT NULL)", nowIso(), userId);
+    return r.changes > 0;
   }
 
   async similarDishes(user: User, dishId: string, opts: { lessSpicy?: boolean; cheaper?: boolean; limit?: number }) {

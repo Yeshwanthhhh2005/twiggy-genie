@@ -4,7 +4,7 @@ import { config } from '../config.js';
 import { baseDishName, dishCategory, isLightDish } from '../domain/categories.js';
 import { DomainError } from '../domain/errors.js';
 import { etaMinutes, haversineKm, isWithinHours, round1, travelMinutes } from '../domain/geo.js';
-import { checkDish, dishAllergens, normalizeAllergenList, type Violation } from '../domain/guardrails.js';
+import { checkDish, dishAllergens, normalizeAllergenList, type RuleSources, type Violation } from '../domain/guardrails.js';
 import { sanitizeName, sanitizeUntrustedText } from '../domain/sanitize.js';
 import { normalize, tokens } from '../domain/text.js';
 import type { Category, Diet, Dish, Restaurant, User } from '../domain/types.js';
@@ -12,6 +12,8 @@ import type { Category, Diet, Dish, Restaurant, User } from '../domain/types.js'
 export interface Rules {
   diet: Diet;
   allergens: string[];
+  /** Which rules come from the profile and which were added in chat (for explanations). */
+  sources?: RuleSources;
 }
 
 export interface RestaurantView {
@@ -65,7 +67,19 @@ export interface SearchParams {
   exclude_allergens?: string[];
   include_closed?: boolean;
   sort?: 'relevance' | 'rating' | 'eta' | 'price';
+  /** The meal the user asked for: for lunch/dinner, mains come before snacks and desserts. */
+  meal?: 'breakfast' | 'lunch' | 'dinner' | 'snack';
   limit?: number;
+}
+
+/** One rule that hid matching dishes, with how many it hid (the dishes themselves are not listed here). */
+export interface BlockedBy {
+  rule: 'diet' | 'allergen';
+  value: string;
+  /** profile = the user's saved profile (changeable only in Profile); chat = added in this conversation for this order; search = this search's exclude_allergens. */
+  source: 'profile' | 'chat' | 'search';
+  hidden_dishes: number;
+  explain: string;
 }
 
 export interface SearchResult {
@@ -75,6 +89,7 @@ export interface SearchResult {
   total_restaurants: number;
   results: Array<RestaurantView & { eta_minutes: number; matching_dishes: DishView[] }>;
   excluded_by_your_profile: Array<{ dish_name: string; reasons: string[] }>;
+  blocked_by: BlockedBy[];
   notes: string[];
 }
 
@@ -229,8 +244,13 @@ export class Catalog {
   search(user: User, rules: Rules, p: SearchParams): SearchResult {
     const limit = Math.min(Math.max(p.limit ?? 8, 1), 20);
     const excluded = normalizeAllergenList([...rules.allergens, ...(p.exclude_allergens ?? [])]);
-    const effective: Rules = { diet: rules.diet, allergens: excluded };
+    const effective: Rules = { diet: rules.diet, allergens: excluded, sources: rules.sources };
     const notes: string[] = [];
+    const sourceOf = (v: Violation): BlockedBy['source'] => {
+      if (v.type === 'diet') return rules.sources?.diet ?? 'profile';
+      if (!rules.allergens.includes(v.allergen!)) return 'search';
+      return rules.sources?.chatAllergens.includes(v.allergen!) ? 'chat' : 'profile';
+    };
 
     // Interpret the free-text query: cuisine words become a cuisine filter, the rest match names.
     let cuisine = p.cuisine ? matchCuisine(p.cuisine) : null;
@@ -252,6 +272,12 @@ export class Catalog {
         }
       }
     }
+    // "veg" on its own is a diet filter, not a dish name.
+    let vegOnly = p.veg_only ?? false;
+    if (qTokens.length === 1 && ['veg', 'vegetarian', 'veggie'].includes(qTokens[0]!)) {
+      vegOnly = true;
+      qTokens = [];
+    }
     let category = p.category ?? null;
     for (const t of [...qTokens]) {
       if (['dessert', 'sweet', 'mithai', 'meetha'].includes(t)) {
@@ -269,7 +295,7 @@ export class Catalog {
     const passesFilters = (d: Dish, r: Restaurant, view: DishView): boolean => {
       if (cuisine && r.cuisine !== cuisine) return false;
       if (category && view.category !== category) return false;
-      if (p.veg_only && d.veg_type !== 'veg') return false;
+      if (vegOnly && d.veg_type !== 'veg') return false;
       if (p.max_price !== undefined && d.price > p.max_price) return false;
       if (p.min_rating !== undefined && d.rating < p.min_rating) return false;
       if (p.max_eta_minutes !== undefined && view.eta_minutes > p.max_eta_minutes) return false;
@@ -286,6 +312,7 @@ export class Catalog {
       const num = restaurantNumber(r.name);
       let score = 0;
       let matched = 0;
+      let dishHit = false;
       qTokens.forEach((t, i) => {
         // The last word is usually the head noun ("paneer BIRYANI"), so it weighs more.
         const head = i === qTokens.length - 1 && qTokens.length > 1 ? 1.5 : 1;
@@ -296,14 +323,18 @@ export class Catalog {
         else if (normalize(r.cuisine).split(' ').includes(t)) s = 1.5;
         else if ([...dishT].some((x) => x.startsWith(t) && t.length >= 4)) s = 1;
         if (s > 0) matched++;
+        if (dishT.has(t) || [...dishT].some((x) => x.startsWith(t) && t.length >= 4)) dishHit = true;
         score += s;
       });
       if (mode === 'all' && matched < qTokens.length) return 0;
+      // A partial match must hit the dish itself: "biryani" in a restaurant's name must not pull in its whole menu (desserts and all).
+      if (mode === 'any' && !dishHit) return 0;
       return score;
     };
 
     const run = (mode: 'all' | 'any') => {
       const blocked = new Map<string, Set<string>>();
+      const byRule = new Map<string, { rule: BlockedBy['rule']; value: string; source: BlockedBy['source']; dishes: Set<string>; categories: Set<Category> }>();
       const groups = new Map<string, { r: Restaurant; view: RestaurantView; dishes: Array<DishView & { score: number }> }>();
       for (const r of this.restaurants.values()) {
         if (r.city !== user.city) continue;
@@ -318,6 +349,14 @@ export class Catalog {
           const view = this.dishView(d, r, user, effective);
           if (!passesFilters(d, r, view)) continue;
           if (!view.allowed_for_you) {
+            for (const v of checkDish(d, effective).violations) {
+              const value = v.type === 'diet' ? effective.diet : v.allergen!;
+              const k = `${v.type}:${value}`;
+              const e = byRule.get(k) ?? { rule: v.type, value, source: sourceOf(v), dishes: new Set<string>(), categories: new Set<Category>() };
+              e.dishes.add(baseDishName(view.name).toLowerCase());
+              e.categories.add(view.category);
+              byRule.set(k, e);
+            }
             const key = baseDishName(view.name);
             const set = blocked.get(key) ?? new Set<string>();
             view.blocked_reasons.forEach((x) => set.add(x.replace(view.name, key)));
@@ -329,21 +368,45 @@ export class Catalog {
           groups.set(r.id, g);
         }
       }
-      return { groups, blocked };
+      return { groups, blocked, byRule };
     };
 
-    let { groups, blocked } = run('all');
+    const exact = run('all');
+    let { groups, blocked } = exact;
+    // When the exact dish is hidden by a rule, prefer allowed dishes of the same type (veg biryani for chicken biryani).
+    const preferCats = new Set<Category>();
     if (groups.size === 0 && qTokens.length > 1) {
       const second = run('any');
       if (second.groups.size > 0) {
-        notes.push(`No exact match for "${qTokens.join(' ')}"; showing partial matches.`);
+        const hiddenExact = [...exact.byRule.values()].reduce((n, e) => Math.max(n, e.dishes.size), 0);
+        if (hiddenExact) {
+          for (const e of exact.byRule.values()) e.categories.forEach((c) => preferCats.add(c));
+          notes.push(`Every "${qTokens.join(' ')}" dish here is hidden by the rules in blocked_by. The results are the closest allowed dishes, not that dish.`);
+        } else notes.push(`No exact match for "${qTokens.join(' ')}"; showing partial matches.`);
         groups = second.groups;
         blocked = new Map([...blocked, ...second.blocked]);
       }
     }
+    const blockedBy: BlockedBy[] = [...exact.byRule.values()].map((e) => ({
+      rule: e.rule,
+      value: e.value,
+      source: e.source,
+      hidden_dishes: e.dishes.size,
+      explain:
+        e.source === 'profile'
+          ? `Your profile ${e.rule === 'diet' ? `diet is ${e.value}` : `lists ${e.value.replace('_', ' ')} as an allergen`}; it can only be changed in Profile.`
+          : e.source === 'chat'
+            ? `${e.rule === 'diet' ? `A ${e.value} diet` : `No ${e.value.replace('_', ' ')}`} was added in this chat for this order.`
+            : `This search excluded ${e.value.replace('_', ' ')}.`,
+    }));
+
+    // For lunch/dinner, mains and rice first, then snacks/breakfast, desserts last (unless asked for).
+    const mealRank = (c: Category) => (p.meal === 'lunch' || p.meal === 'dinner') && !category ? (c === 'main' || c === 'rice' ? 0 : c === 'dessert' ? 2 : 1) : 0;
 
     const sort = p.sort ?? (qTokens.length ? 'relevance' : 'rating');
     const dishCmp = (a: DishView & { score: number }, b: DishView & { score: number }) => {
+      const pref = Number(preferCats.has(b.category)) - Number(preferCats.has(a.category)) || mealRank(a.category) - mealRank(b.category);
+      if (pref) return pref;
       switch (sort) {
         case 'price':
           return a.price - b.price || b.rating - a.rating;
@@ -357,6 +420,14 @@ export class Catalog {
     };
     const results = [...groups.values()].map((g) => {
       g.dishes.sort(dishCmp);
+      // Sizes/versions of one dish (Regular, Special, Half, Full...) are one option: keep the best-ranked.
+      const seenBase = new Set<string>();
+      g.dishes = g.dishes.filter((d) => {
+        const b = baseDishName(d.name).toLowerCase();
+        if (seenBase.has(b)) return false;
+        seenBase.add(b);
+        return true;
+      });
       const best = g.dishes[0];
       return { g, best, eta: Math.min(...g.dishes.map((d) => d.eta_minutes)) };
     });
@@ -368,13 +439,14 @@ export class Catalog {
     if (blocked.size > 0 && groups.size === 0) {
       notes.push('Every dish matching this request conflicts with the user\'s diet or allergens; suggest safe alternatives instead.');
     }
+    if (results.length === 1) notes.push('Only 1 restaurant matches this request.');
     const closedNamed = results.filter((x) => !x.g.view.accepting_orders);
     if (closedNamed.length) notes.push(`${closedNamed.map((x) => x.g.view.name).join(', ')} ${closedNamed.length > 1 ? 'are' : 'is'} closed and cannot take orders.`);
 
     return {
       city: user.city,
       applied_rules: { diet: effective.diet, allergens_excluded: excluded },
-      filters: compact({ query: p.query, restaurant_id: p.restaurant_id, cuisine, category, veg_only: p.veg_only, max_price: p.max_price, min_rating: p.min_rating, max_eta_minutes: p.max_eta_minutes, spice_min: p.spice_min, spice_max: p.spice_max, light: p.light, sort }),
+      filters: compact({ query: p.query, restaurant_id: p.restaurant_id, cuisine, category, meal: p.meal, veg_only: vegOnly || undefined, max_price: p.max_price, min_rating: p.min_rating, max_eta_minutes: p.max_eta_minutes, spice_min: p.spice_min, spice_max: p.spice_max, light: p.light, sort }),
       total_restaurants: results.length,
       results: results.slice(0, limit).map(({ g, eta }) => ({
         ...g.view,
@@ -382,6 +454,7 @@ export class Catalog {
         matching_dishes: g.dishes.slice(0, 5).map(({ score: _s, ...d }) => d),
       })),
       excluded_by_your_profile: [...blocked.entries()].slice(0, 8).map(([dish_name, reasons]) => ({ dish_name, reasons: [...reasons] })),
+      blocked_by: blockedBy,
       notes,
     };
   }

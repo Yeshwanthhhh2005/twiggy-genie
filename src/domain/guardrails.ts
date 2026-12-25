@@ -105,13 +105,24 @@ export interface Violation {
   type: 'allergen' | 'diet';
   code: 'ALLERGEN_CONFLICT' | 'DIET_CONFLICT';
   allergen?: string;
+  /** profile = saved in the user's profile; chat = stated in conversation for this order. */
+  source?: RuleSource;
   message: string;
 }
 
-export function dietViolation(dish: Pick<Dish, 'name' | 'veg_type' | 'jain_friendly'>, diet: Diet): Violation | null {
+/** Where a rule comes from: the user's saved profile, or something said in this chat for this order. */
+export type RuleSource = 'profile' | 'chat';
+export interface RuleSources {
+  diet: RuleSource;
+  /** Allergens added in chat (everything else in the rules is from the profile). */
+  chatAllergens: readonly string[];
+}
+
+export function dietViolation(dish: Pick<Dish, 'name' | 'veg_type' | 'jain_friendly'>, diet: Diet, source?: RuleSource): Violation | null {
   const hasMeat = dish.veg_type === 'nonveg' || nameHas(dish.name, MEAT_WORDS);
   const hasEgg = dish.veg_type === 'egg' || nameHas(dish.name, EGG_WORDS);
-  const fail = (why: string): Violation => ({ type: 'diet', code: 'DIET_CONFLICT', message: `${dish.name} is ${why}, which doesn't fit a ${diet} diet` });
+  const whose = source === 'chat' ? `the ${diet} diet you set for this order` : `a ${diet} diet`;
+  const fail = (why: string): Violation => ({ type: 'diet', code: 'DIET_CONFLICT', source: source ?? 'profile', message: `${dish.name} is ${why}, which doesn't fit ${whose}` });
   switch (diet) {
     case 'nonveg':
       return null;
@@ -129,17 +140,19 @@ export function dietViolation(dish: Pick<Dish, 'name' | 'veg_type' | 'jain_frien
   }
 }
 
-export function allergenViolations(dish: Pick<Dish, 'name' | 'allergens' | 'veg_type'>, userAllergens: readonly string[]): Violation[] {
+export function allergenViolations(dish: Pick<Dish, 'name' | 'allergens' | 'veg_type'>, userAllergens: readonly string[], chatAllergens: readonly string[] = []): Violation[] {
   const contains = dishAllergens(dish);
   const out: Violation[] = [];
   for (const allergen of normalizeAllergenList(userAllergens)) {
     const hit = contains.includes(allergen) || nameHas(dish.name, [allergen.replace(/_/g, ' ')]);
     if (hit) {
+      const chat = chatAllergens.includes(allergen);
       out.push({
         type: 'allergen',
         code: 'ALLERGEN_CONFLICT',
         allergen,
-        message: `${dish.name} contains ${allergen.replace('_', ' ')}, which is on your allergen list`,
+        source: chat ? 'chat' : 'profile',
+        message: `${dish.name} contains ${allergen.replace('_', ' ')}, ${chat ? 'which was ruled out in this chat for this order' : 'which is on your allergen list'}`,
       });
     }
   }
@@ -154,11 +167,11 @@ export interface DishVerdict {
 /** Single source of truth for "may this user eat this dish?". */
 export function checkDish(
   dish: Pick<Dish, 'name' | 'allergens' | 'veg_type' | 'jain_friendly'>,
-  rules: { diet: Diet; allergens: readonly string[] },
+  rules: { diet: Diet; allergens: readonly string[]; sources?: RuleSources },
 ): DishVerdict {
   const violations: Violation[] = [];
-  const d = dietViolation(dish, rules.diet);
+  const d = dietViolation(dish, rules.diet, rules.sources?.diet);
   if (d) violations.push(d);
-  violations.push(...allergenViolations(dish, rules.allergens));
+  violations.push(...allergenViolations(dish, rules.allergens, rules.sources?.chatAllergens));
   return { allowed: violations.length === 0, violations };
 }

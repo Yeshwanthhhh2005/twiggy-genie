@@ -63,6 +63,9 @@ const searchOut = {
   total_restaurants: z.number(),
   results: z.array(restaurantOut.extend({ eta_minutes: z.number(), matching_dishes: z.array(dishOut) })),
   excluded_by_your_profile: z.array(z.object({ dish_name: z.string(), reasons: z.array(z.string()) })).describe('Dishes that matched the query but are unsafe for this user'),
+  blocked_by: z
+    .array(z.object({ rule: z.enum(['diet', 'allergen']), value: z.string(), source: z.enum(['profile', 'chat', 'search']), hidden_dishes: z.number(), explain: z.string() }))
+    .describe('Each rule that hid matching dishes, where it comes from (profile, chat or this search) and how many dishes it hid. If this is non-empty the dish exists but is not allowed: never call it "unavailable".'),
   notes: z.array(z.string()),
 };
 
@@ -96,7 +99,13 @@ const cartOut = {
   delivery_fee: z.number(),
   total: z.number(),
   eta_minutes: z.number().nullable(),
-  constraints: z.object({ diet: z.enum(DIETS), allergens_excluded: z.array(z.string()), max_total: z.number().nullable(), default_budget: z.number().nullable() }),
+  constraints: z.object({
+    diet: z.enum(DIETS),
+    allergens_excluded: z.array(z.string()),
+    max_total: z.number().nullable(),
+    default_budget: z.number().nullable(),
+    added_in_chat: z.object({ allergens: z.array(z.string()), diet: z.enum(DIETS).nullable() }).describe('Rules stated in conversation for this order (on top of the profile)'),
+  }),
   warnings: z.array(z.string()),
   version: z.number(),
 };
@@ -241,7 +250,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
     {
       title: 'Search restaurants and dishes',
       description:
-        "Search restaurants in the user's city that deliver to them, with matching dishes. The user's diet and allergens are always applied; unsafe matches are listed in excluded_by_your_profile. ETA = dish prep time + distance-based travel time.",
+        "Search restaurants in the user's city that deliver to them, with matching dishes. The user's diet and allergens are always applied; unsafe matches are listed in excluded_by_your_profile, and blocked_by says which rule hid them and where it comes from. Sizes of one dish are merged. ETA = dish prep time + distance-based travel time.",
       inputSchema: {
         query: z.string().max(200).optional().describe('Dish, restaurant or cuisine words, e.g. "paneer biryani", "Dosa Express 2"'),
         restaurant_id: z.string().optional().describe('Only search this restaurant (e.g. the restaurant of a group order)'),
@@ -257,6 +266,7 @@ export function createMcpServer(services: Services, userId: string): McpServer {
         exclude_allergens: z.array(z.string()).optional().describe('Extra allergens to exclude for this search (profile allergens are always excluded)'),
         include_closed: z.boolean().optional().describe('Also list closed restaurants (they cannot take orders)'),
         sort: z.enum(['relevance', 'rating', 'eta', 'price']).optional(),
+        meal: z.enum(['breakfast', 'lunch', 'dinner', 'snack']).optional().describe('The meal the user asked for; for lunch/dinner, mains rank above snacks and desserts'),
         limit: z.number().int().min(1).max(20).optional(),
       },
       outputSchema: searchOut,

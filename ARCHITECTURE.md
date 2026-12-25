@@ -69,7 +69,9 @@ Tools declare zod input and output schemas, which the SDK publishes as JSON Sche
 Genie connects a real MCP `Client` to `createMcpServer(userId)` through the SDK's `InMemoryTransport`. It's the same protocol, schemas and errors an external assistant sees, without an HTTP hop. A turn runs in three stages.
 
 **Before the planner:**
-- **Stated constraints.** The message is parsed deterministically ("under 300", "no peanuts", "I'm vegetarian", including Hinglish like "300 ke andar") and sent to `set_order_constraints`. From then on the *server* refuses anything over budget or unsafe, whatever the planner does.
+- **New chat.** A new thread with an empty cart drops the rules said in the previous chat (budget, a friend's allergy); profile rules always apply.
+- **Stated constraints.** Every message (questions and edit commands included) is parsed deterministically ("under 300", "no peanuts", "she's allergic to dairy", "he can't have gluten", "I'm vegetarian", including Hinglish like "300 ke andar") and sent to `set_order_constraints`. From then on the *server* refuses anything over budget or unsafe, whatever the planner does. A new diet/allergy rule re-checks the cart and voids an earlier preview. "Remove the dairy restriction" removes a rule added in chat; profile rules are never removed from chat, and Genie says they can be changed in Profile.
+- **Explicit edits.** "Replace X with Y (and add Z)" is carried out in code on the cart's menu, through the same tools, when the dishes can be found there.
 - **Confirmation gate.** If a preview is pending:
   - "yes" → `place_order` is called by orchestrator code. For totals above ₹2,000, the first "yes" only triggers a "double-check" question.
   - "no" → nothing is placed.
@@ -81,7 +83,9 @@ Genie connects a real MCP `Client` to `createMcpServer(userId)` through the SDK'
 - **Rules** (no key): a deterministic planner over the same tools. It makes evals reproducible and free, and keeps the app usable without credentials.
 
 **After the planner:**
-- **Auto-preview.** If the cart changed and the latest preview is older than the latest mutation, Genie calls `preview_order` itself and renders a preview card. "Always shows a cart preview" holds even if the LLM forgets.
+- **Preview when the user wants to order.** Genie calls `preview_order` itself (if the LLM didn't) when the user asks to check out / order, or asked for food and the cart changed. It never previews when the user says "just add it" / "add to the cart, don't order yet"; it shows the cart and says nothing is ordered. Every order still needs a "yes" to a preview.
+- **Safety check.** Unsafe dishes left in the cart, and adds the server refused, are always explained, even if the model's reply skipped them.
+- **Comparison check.** "Fastest", "arrives quickly", "cheapest", "top rated": checked against the ETA, price and rating of the options the reply names; a false one gets a correction.
 - **Claim check.** If the model says an order was placed when no `place_order` succeeded, a correction is appended and a guardrail event is emitted.
 - **Cancel gate.** `cancel_order` from the LLM is blocked unless the user's message asked to cancel.
 
@@ -102,7 +106,7 @@ Search runs in memory: the catalog is loaded once, and 3,000 dishes fit comforta
 1. AND-match query tokens against dish name, restaurant name, restaurant number and cuisine, with the last token (head noun, "paneer **biryani**") weighted higher.
 2. If nothing matches, fall back to OR-match and say so in `notes`.
 
-Cuisine and category words in the query become filters. Dishes that matched but are unsafe are reported in `excluded_by_your_profile`, so the agent can explain a refusal instead of pretending the dish doesn't exist.
+Cuisine and category words in the query become filters. Dishes that matched but are unsafe are reported in `excluded_by_your_profile`, and summarised per rule in `blocked_by` (rule, source: profile / chat / search, hidden count), so the agent can explain a refusal instead of pretending the dish doesn't exist. Genie's LLM sees only `blocked_by`, not the hidden dish names. When the exact dish is hidden, the closest allowed dishes of the same kind come first (veg biryani for chicken biryani). Partial matches must match the dish name, not just the restaurant name. Sizes of one dish are merged, and for lunch/dinner mains rank above snacks and desserts.
 
 ### 7. Order lifecycle simulator
 At placement each order gets a schedule, stored as JSON:

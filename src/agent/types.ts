@@ -55,7 +55,7 @@ export interface ThreadState {
   awaiting: null | { kind: 'restaurant_confirm'; restaurant_id: string; restaurant_name: string; request: string };
   usage: Usage;
   /** LLM planner: dishes shown in the last turn that searched, with their ids (tool results are not kept in history). */
-  shown?: Array<{ dish_id: string; name: string; restaurant: string; price: number }>;
+  shown?: Array<{ dish_id: string; name: string; restaurant: string; price: number; eta_minutes?: number; rating?: number; spice_level?: number }>;
 }
 
 export function emptyThread(): ThreadState {
@@ -82,6 +82,12 @@ export interface AgentContext {
   said: () => string;
   /** Cart at the start of the turn, for the model's context. */
   cartSummary: string;
+  /** Searches this turn whose matches were all hidden by a diet/allergy rule (set by the LLM planner). */
+  hidden?: Array<{ query: string; blocked_by: Array<{ rule: string; value: string; source: string; hidden_dishes: number }> }>;
+  /** Restaurant of the (non-group) cart at the start of the turn: edits should stay on its menu. */
+  cartRestaurantId?: string | null;
+  /** The rules in force for this order and where each comes from (profile vs. this chat). */
+  rulesSummary?: string;
   /** The user's open group order, if any: cart tools then act on it. */
   group?: { group_id: string; is_host: boolean; host_name: string; restaurant: string | null; members: number; total: number } | null;
 }

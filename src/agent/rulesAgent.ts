@@ -5,7 +5,7 @@
  */
 import { baseDishName } from '../domain/categories.js';
 import { normalize, rupees, tokens } from '../domain/text.js';
-import { isAffirmative, isNegative, parseCommand, parseRequest, type Command, type ParsedRequest } from './parse.js';
+import { isAffirmative, isNegative, parseCommand, parseRequest, previewIntent, type Command, type ParsedRequest } from './parse.js';
 import type { Agent, AgentContext, Suggestion } from './types.js';
 
 const DISH_CUISINE_HINTS: Array<[RegExp, string]> = [
@@ -83,7 +83,7 @@ export class RulesAgent implements Agent {
     const cmd = parseCommand(message);
     if (cmd) return this.command(ctx, cmd, message);
 
-    if (/\b(checkout|check out|place (the |my )?order|order now|confirm (the |my )?order|proceed to pay)\b/.test(normalize(message)) || isAffirmative(message)) {
+    if (previewIntent(message).checkout || isAffirmative(message)) {
       const cart = await ctx.tools.call('view_cart');
       if (cart.ok && cart.data.items.length) {
         await ctx.tools.call('preview_order'); // the orchestrator turns this into the confirmation step

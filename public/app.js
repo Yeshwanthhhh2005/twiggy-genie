@@ -402,8 +402,12 @@
   }
   function renderCart(cart) {
     const box = $('#cart');
+    const chat = cart?.constraints?.added_in_chat;
+    const chatRules = chat && (chat.allergens.length || chat.diet)
+      ? `<div class="muted small">Added in this chat for this order: ${esc([chat.diet ? `${chat.diet} only` : '', ...chat.allergens.map((a) => `no ${a.replace(/_/g, ' ')}`)].filter(Boolean).join(', '))}</div>`
+      : '';
     if (!cart || !cart.items?.length) {
-      box.innerHTML = '<p class="muted">Your cart is empty. Ask Genie for something tasty.</p>';
+      box.innerHTML = '<p class="muted">Your cart is empty. Ask Genie for something tasty.</p>' + chatRules;
       return;
     }
     box.innerHTML =
@@ -418,6 +422,7 @@
         .join('') +
       `<div class="cart-total"><span>Total</span><span>${rupees(cart.total)}</span></div>` +
       (cart.constraints?.max_total ? `<div class="muted small">Order budget: ${rupees(cart.constraints.max_total)}</div>` : '') +
+      chatRules +
       (cart.warnings?.length ? `<ul class="warnings">${cart.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : '') +
       `<p class="muted small">Ask Genie to “place order” to get a preview.</p>`;
     $$('button[data-dish]', box).forEach((b) =>

@@ -83,11 +83,19 @@ async function startLocal(): Promise<{ base: string; stop: () => void; agent: st
 }
 
 async function http(base: string, method: string, p: string, token?: string, body?: unknown) {
-  const res = await fetch(base + p, {
-    method,
-    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let res: Response;
+  const t0 = Date.now();
+  try {
+    res = await fetch(base + p, {
+      method,
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e: any) {
+    // Node's "fetch failed" hides the real network error in e.cause.
+    const cause = e?.cause ? ` (${[e.cause.code, e.cause.message].filter(Boolean).join(': ')})` : '';
+    throw new Error(`${method} ${p} failed after ${Date.now() - t0} ms: ${e?.message}${cause}`);
+  }
   const json: any = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`${method} ${p} -> ${res.status} ${JSON.stringify(json).slice(0, 200)}`);
   return json;
