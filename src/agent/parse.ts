@@ -48,7 +48,7 @@ const FILLER = new Set(
     'office party home people person us them do kar karo de dena mangao bhej send let get eat something else bit little very really ' +
     'what whatever they their recommend recommendation suggest suggestion surprise thing stuff item one portion plate serving ' +
     'which where who place places open closed available there team group family friends colleagues guests my our come comes coming reach reaches ' +
-    'add put cart basket yet don dont still both later'
+    'add put cart basket yet don dont still both later keep'
   ).split(' '),
 );
 
@@ -163,7 +163,7 @@ export function parseRequest(text: string): ParsedRequest {
   if (cuisine === 'Healthy' && light) cuisine = null; // "healthy" used as an adjective
 
   let restaurantName: string | null = null;
-  const from = /\bfrom\s+([a-z0-9][a-z0-9 ]{2,40}?)(?=\s+(?:whatever|and|please|for|with|that|under|below|in|within)\b|\s*$)/.exec(t);
+  const from = /\bfrom\s+([a-z0-9][a-z0-9 ]{2,40}?)(?=\s+(?:whatever|and|please|for|with|that|under|below|in|within|don t|do not|dont|but|then|also|just|not|no need)\b|\s*$)/.exec(t);
   if (from) {
     restaurantName = from[1].trim();
     t = t.replace(from[0], ' ');
@@ -274,13 +274,68 @@ export function asksForNewCart(text: string): boolean {
   return /\b(?:start|open|begin|make)\s+(?:a\s+)?(?:new|fresh)\s+cart\b|\bnew cart\b|\b(?:clear|empty|replace|reset)\s+(?:the\s+|my\s+)?cart\b|\bstart (?:over|fresh)\b/.test(normalize(text));
 }
 
-/** Reply to "should I start a new cart?": yes / no / neither. */
+const NEW_CART_YES = /^(?:(?:yes|yeah|yep|yup|ya|ok|okay|sure|haan|han|ji|go ahead|please) )*(?:(?:start|open|make|begin) (?:a )?(?:new|fresh) (?:cart|one)|new cart|(?:empty|clear|replace|reset) (?:it|that|the cart|my cart)(?: and add (?:it|that|the new one))?|start (?:over|fresh)|switch(?: restaurants?)?|do it|add it)(?: please| thanks)*$/;
+const NEW_CART_NO = /^(?:(?:no|nope|nah|nahi|nahin|na|no thanks) )*(?:keep (?:it|that|my cart|the cart|the old (?:one|cart)|what i have)(?: as it is)?|leave it(?: as it is)?|don t (?:empty|clear|replace|change) (?:it|my cart|the cart)|never mind|forget it)(?: please| thanks)*$/;
+
+/**
+ * Reply to "should I start a new cart?": yes / no, only when the whole message is that answer
+ * ("yes", "no, keep my cart", "yes, start a new cart"). Anything more ("No, keep my cart. Add 1 Dal
+ * Makhani...") returns null, so the full message is handled.
+ */
 export function newCartAnswer(text: string): 'yes' | 'no' | null {
   const t = normalize(text);
-  if (isNegative(text) || /^(?:no|nope|nah|nahi|keep|don t|dont|leave)\b/.test(t)) return 'no';
-  if (isAffirmative(text) || asksForNewCart(text) || /^(?:yes|yeah|yep|ok|okay|sure|haan|go ahead|do it)\b/.test(t)) return 'yes';
+  if (isNegative(text) || NEW_CART_NO.test(t)) return 'no';
+  if (isAffirmative(text) || NEW_CART_YES.test(t)) return 'yes';
   return null;
 }
+
+/**
+ * A reply that starts with yes or no but says more: "yes, but change it to 2", "no, keep my cart. Add
+ * ...". Returns the lead and the rest; null for a plain yes/no or a message that doesn't start with one.
+ */
+export function leadingYesNo(text: string): { lead: 'yes' | 'no'; rest: string } | null {
+  if (isAffirmative(text) || isNegative(text)) return null;
+  const m = /^\s*(yes|yeah|yep|yup|ya|ok|okay|sure|haan|han|ji|no|nope|nah|nahi|nahin)\b[\s,.!:;-]*(?:(?:but|and|also|though|just|then)\b[\s,]*)?/i.exec(text);
+  if (!m) return null;
+  const rest = text.slice(m[0].length).trim();
+  if (!rest) return null;
+  return { lead: /^(no|nope|nah|nahi|nahin)$/i.test(m[1]!) ? 'no' : 'yes', rest };
+}
+
+/** "Keep my cart", "don't empty it": the user wants the cart they have. */
+export function keepsCart(text: string): boolean {
+  return /\b(?:keep|leave) (?:my|the|our) cart\b|\bdon t (?:empty|clear|replace|reset) (?:it|my cart|the cart)\b/.test(normalize(text));
+}
+
+/**
+ * Did the user ask to add or order something in this message? A question about dishes ("Which of
+ * those are okay for him?") is not a request to add one. Used to block add_to_cart in code.
+ */
+export function asksToAdd(text: string): boolean {
+  // "don't order yet" / "don't add anything" are not requests to add.
+  const t = normalize(text).replace(/\b(?:don t|do not|dont|not|never|no need to|without)\s+(?:yet\s+)?(?:place|order|add|put|get|buy|book|checkout|check out)\b/g, ' ').trim();
+  if (!t) return false;
+  if (isAffirmative(text)) return true; // "yes" to an offer ("want me to add it?")
+  if (isNegative(text)) return false;
+  const cmd = parseCommand(text);
+  if (cmd && ['pick', 'add_more', 'swap', 'set_qty', 'usual'].includes(cmd.kind)) return true;
+  if (/\b(add|order|ordering|buy|book|put|send|bring|deliver|grab|get|give me|i ll have|i will have|i ll take|i will take|i d like|i would like|i want|we want|i need|we need|want|need|take|pick|choose|go with|one more|another|swap|replace|switch|instead|mangao|mangwa|mangwao|chahiye|bhej|bhejo|de do|dedo|lao|le lo|khana hai)\b/.test(t)) return true;
+  // A bare food request ("veg biryani under 300", "something spicy for 2") asks for food; a question doesn't.
+  const question = /\?\s*$/.test(text.trim()) || /^(?:which|what|whats|what s|is|are|was|were|can|could|does|do|did|how|why|should|will|would|who|where|when|any idea|tell me|explain|compare)\b/.test(t) || /\?/.test(text);
+  if (question) return false;
+  const p = parseRequest(text);
+  // "My son is allergic to dairy" / "keep my cart" state a fact; they don't ask for a dish.
+  const dish = (p.dishQuery ?? '').split(' ').filter((w) => w && !STATEMENT_WORDS.has(w)).join(' ');
+  // "jain food, gluten free": rules plus a word for food is a request for food.
+  const foodWord = /\b(food|khana|meal|meals|something|anything|dish|dishes|lunch|dinner|breakfast|snack|snacks)\b/.test(t);
+  return !!(dish || p.cuisine || p.category || p.meal || p.restaurantName || p.spice || p.light || (foodWord && (p.diet || p.allergens.length || p.maxTotal)));
+}
+
+const STATEMENT_WORDS = new Set(
+  ('son daughter kid child children baby wife husband mom mum dad mother father brother sister friend guest boss he she him her his hers ' +
+    'they them their its was were be been has had having allergic allergy allergies intolerant okay ok fine safe keep cart no yes yeah ' +
+    'not only also too but so then thanks thank change set make quantity qty start new old empty clear leave').split(' '),
+);
 
 /** Non-food words that a dish query picks up from "add it to my cart and show me the preview". */
 const REFERENCE_FILLER = /\b(add|it|its|that|this|them|these|those|one|ones|the|a|an|to|my|in|into|cart|and|then|also|show|me|see|order|preview|checkout|check|out|please|pls|now|first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th|option|options|number|no|dish|item|for|i|ll|will|take|want|get|put|of|too|as|well|place|review)\b/g;
@@ -340,6 +395,10 @@ export function parseCommand(text: string): Command | null {
   if ((m = new RegExp(`\\bmake (?:it|that|them|this|those|the ([a-z ]+?))\\s+${NUM}\\b`).exec(t))) {
     const n = toNumber(m[2]);
     if (n) return { kind: 'set_qty', quantity: n, target: m[1]?.trim() ?? null };
+  }
+  if ((m = new RegExp(`\\b(?:change|set|update|increase|decrease|reduce|bump|up) (?:it|that|them|this|those|the quantity|quantity|the qty|qty)(?: to)?\\s+${NUM}\\b(?! ?(?:rs|rupees|min|mins|minutes))`).exec(t))) {
+    const n = toNumber(m[1]);
+    if (n) return { kind: 'set_qty', quantity: n, target: null };
   }
   if ((m = new RegExp(`^(?:actually\\s+)?${NUM}\\s+(?:of (?:them|those|it|these)|instead|please|plates?|portions?)$`).exec(t))) {
     const n = toNumber(m[1]);

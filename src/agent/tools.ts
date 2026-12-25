@@ -30,6 +30,11 @@ export class ToolRunner {
    * explicitly ask to place the group order.
    */
   groupMode: GroupMode | null = null;
+  /**
+   * Set while the planner runs a message that doesn't ask to add or order anything ("Which of those are
+   * okay for him?"): add_to_cart / add_to_group_order are refused in code with this message.
+   */
+  addsBlocked: string | null = null;
   private seq = 0;
 
   constructor(
@@ -42,6 +47,11 @@ export class ToolRunner {
   }
 
   async call<T = any>(name: string, args: Record<string, unknown> = {}): Promise<ToolOutcome<T>> {
+    if (this.addsBlocked && (name === 'add_to_cart' || name === 'add_to_group_order')) {
+      this.emit({ type: 'guardrail', rule: 'no_unasked_add', message: `Blocked ${name}: the user didn't ask to add or order anything in this message.` });
+      const outcome: ToolOutcome<T> = { ok: false, data: null as T, error: { code: 'FORBIDDEN', message: this.addsBlocked }, ms: 0 };
+      return outcome;
+    }
     const g = this.groupMode;
     if (g) {
       const gid = { group_id: g.group_id };

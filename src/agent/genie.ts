@@ -12,7 +12,7 @@ import type { Services } from '../services/index.js';
 import { LlmAgent } from './llmAgent.js';
 import { checkDish } from '../domain/guardrails.js';
 import { findSafetyProblems, safetyAnswer, type DishVerdictView } from './safety.js';
-import { isAffirmative, isNegative, newCartAnswer, parseCommand, parseDishReference, parseExplicitEdit, parseGroupCommand, parseRequest, parseRuleRemoval, previewIntent, type GroupCommand, type RuleRemoval } from './parse.js';
+import { asksToAdd, isAffirmative, isNegative, keepsCart, leadingYesNo, newCartAnswer, parseCommand, parseDishReference, parseExplicitEdit, parseGroupCommand, parseRequest, parseRuleRemoval, previewIntent, type GroupCommand, type RuleRemoval } from './parse.js';
 import { RulesAgent } from './rulesAgent.js';
 import { ToolRunner } from './tools.js';
 import { emptyThread, type Agent, type AgentContext, type GenieEvent, type ThreadState, type Usage } from './types.js';
@@ -178,7 +178,19 @@ export class Genie {
     try {
       // With a preview pending, "yes"/"no" answer it; anything else may still be a group command.
       const groupCmd = state.pending && (isAffirmative(text) || isNegative(text)) ? null : parseGroupCommand(text, !!tools.groupMode);
-      if (!groupCmd) await this.applyStatedConstraints(ctx, text);
+      // Allergies and diet in the message are enforced before any shortcut (yes/no, group commands) runs.
+      // A group command's budget belongs to the group, so only allergies and diet are taken from it.
+      // "Yes, but change it to 2" / "yes, don't order yet": only a plain yes places an order. With more in
+      // the message, the preview is dropped, the rest is handled, and a new preview is shown.
+      const mixed = leadingYesNo(text);
+      const holdBack = previewIntent(text).holdBack;
+      const answeredPreview = !!(mixed && state.pending);
+      const groupPreviewAnswered = answeredPreview && !!state.pending?.group_id;
+      await this.applyStatedConstraints(ctx, text, { budget: !groupCmd });
+      if (answeredPreview) {
+        state.pending = null;
+        emit({ type: 'guardrail', rule: 'not_a_plain_yes', message: `"${text.slice(0, 120)}" is more than a plain ${mixed!.lead}, so nothing was placed: the rest of the message is handled first${holdBack ? '' : ', then a new preview is shown'}.` });
+      }
       const cartAtStart = await this.services.cart.view(user);
       ctx.cartSummary = cartSummary(cartAtStart);
       ctx.cartRestaurantId = tools.groupMode ? null : (cartAtStart.restaurant?.restaurant_id ?? null);
@@ -191,8 +203,21 @@ export class Genie {
       const offer = state.newCartOffer ?? null;
       state.newCartOffer = null;
       const gated = (await this.confirmationGate(ctx, text)) || (await this.newCartGate(ctx, text, offer)) || (groupCmd ? (await this.groupCommand(ctx, groupCmd), true) : false);
+      // The planner may add dishes only when the user asked to add or order something in this message.
+      const runAgent = async () => {
+        tools.addsBlocked = asksToAdd(text) ? null : `The user didn't ask to add anything in this message ("${text.slice(0, 80)}"). Answer it; offer to add, but don't add.`;
+        // The rules planner gets the request without the yes/no that answered Genie's question ("No, keep my
+        // cart. Add ..." -> "keep my cart. Add ..."), so "no" isn't read as part of the dish.
+        const agentText = agent.name === 'rules' && mixed && (offer || answeredPreview) ? mixed.rest : text;
+        try {
+          return await agent.run(ctx, agentText);
+        } finally {
+          tools.addsBlocked = null;
+        }
+      };
       if (!gated && tools.groupMode) {
-        const u = await agent.run(ctx, text);
+        const followed = answeredPreview && (await this.previewFollowUp(ctx, mixed!.rest));
+        const u = followed ? null : await runAgent();
         if (u) {
           turnUsage.input_tokens += u.input_tokens ?? 0;
           turnUsage.output_tokens += u.output_tokens ?? 0;
@@ -200,6 +225,10 @@ export class Genie {
           turnUsage.llm_calls += u.llm_calls ?? 0;
         }
         await this.afterGroupTurn(ctx, groupVersionBefore);
+        if (groupPreviewAnswered && tools.groupMode && !ctx.state.pending) {
+          if (holdBack) ctx.say(`${ctx.said() ? '\n\n' : ''}Okay, nothing is placed. Say **place the group order** when you're ready.`);
+          else if (tools.groupMode.is_host) await this.groupCommand(ctx, { kind: 'place' });
+        }
         this.guardClaims(ctx, events);
         if (agent.name === 'llm') await this.guardMentions(ctx);
       } else if (!gated) {
@@ -207,16 +236,19 @@ export class Genie {
         // "Which of those are okay for him?" (rules planner): answered in code from the stored allergen data.
         // "Add it" / "the first one": resolved in code to a dish the user was shown (or Genie asks which one).
         const edited =
+          (answeredPreview && (await this.previewFollowUp(ctx, mixed!.rest))) ||
           (agent.name === 'llm' && ((await this.explicitEdit(ctx, text)) || (await this.referenceAdd(ctx, text)))) ||
           (agent.name === 'rules' && (await this.answerSafetyQuestion(ctx, text)));
-        const u = edited ? null : await agent.run(ctx, text);
+        const saidBeforeAgent = ctx.said();
+        const u = edited ? null : await runAgent();
         // A reply that calls an unsafe dish safe, or suggests one, is replaced (not just followed by a warning).
         const safetyReplaced = agent.name === 'llm' && !edited && (await this.guardSafety(ctx));
         // "Not available" / "blocked by your profile" for a dish a search finds, and dishes, totals or ETA
         // that don't match the real cart: the reply is replaced with facts from code.
         const factsReplaced =
           agent.name === 'llm' && !edited && !safetyReplaced && ((await this.guardAvailability(ctx, text)) || (await this.guardCartFacts(ctx, events)));
-        if (agent.name === 'llm') await this.offerNewCart(ctx, events);
+        // One question about the other restaurant's cart: the code's (the model's own version is dropped).
+        if (agent.name === 'llm') await this.offerNewCart(ctx, events, { replaceFrom: safetyReplaced || factsReplaced ? null : saidBeforeAgent, keepCart: keepsCart(text) || (mixed?.lead === 'no' && !!offer) });
         if (u) {
           turnUsage.input_tokens += u.input_tokens ?? 0;
           turnUsage.output_tokens += u.output_tokens ?? 0;
@@ -229,7 +261,7 @@ export class Genie {
         const agentPreviewed = events.some((e) => e.type === 'tool_result' && e.name === 'preview_order' && e.ok);
         const cartChanged = cartNow.version !== versionBefore;
         const intent = previewIntent(text);
-        const wantsPreview = cartNow.items.length > 0 && !intent.holdBack && (intent.checkout || ((cartChanged || agentPreviewed) && !intent.cartOnly));
+        const wantsPreview = cartNow.items.length > 0 && !intent.holdBack && (intent.checkout || answeredPreview || ((cartChanged || agentPreviewed) && !intent.cartOnly));
         if (wantsPreview && !previewIsCurrent(events)) {
           await tools.call('preview_order');
         }
@@ -241,9 +273,9 @@ export class Genie {
           const quantityNote = asked && asked > 1 && inCart !== asked ? `⚠️ You asked for **${asked}**, but the cart has **${inCart}**. Tell me if you want me to change it.` : null;
           if (quantityNote) emit({ type: 'guardrail', rule: 'quantity_mismatch', message: `Asked for ${asked}, cart has ${inCart}` });
           await this.capturePreview(ctx, undefined, quantityNote);
-        } else if (cartChanged || agentPreviewed) {
+        } else if (cartChanged || agentPreviewed || answeredPreview) {
           state.pending = null; // the cart (or a newer confirmation) replaced any earlier preview
-          if (cartNow.items.length && cartChanged && (intent.holdBack || intent.cartOnly)) {
+          if (cartNow.items.length && (cartChanged || answeredPreview) && (intent.holdBack || intent.cartOnly)) {
             emit({ type: 'guardrail', rule: 'no_unrequested_preview', message: 'The user asked to add without ordering, so no preview was made.' });
             const sep = ctx.said() && !ctx.said().endsWith('\n') ? '\n\n' : '';
             say(`${sep}🛒 In your cart: ${cartNow.items.map((i) => `${i.quantity}× ${i.name}`).join(', ')}, **${rupees(cartNow.total)}**. Nothing is ordered; say "checkout" when you're ready.`);
@@ -290,13 +322,13 @@ export class Genie {
    * runs on every message (commands and questions too: "is what's in my cart safe for her? she's
    * allergic to dairy"), so it does not depend on the model calling set_order_constraints.
    */
-  private async applyStatedConstraints(ctx: AgentContext, text: string): Promise<void> {
+  private async applyStatedConstraints(ctx: AgentContext, text: string, opts: { budget: boolean } = { budget: true }): Promise<void> {
     if (isAffirmative(text) || isNegative(text)) return;
     const removal = parseRuleRemoval(text);
     if (removal) return this.removeChatRules(ctx, removal);
     const p = parseRequest(text);
     const args: Record<string, unknown> = {};
-    if (p.maxTotal && !parseCommand(text)) args.max_total = p.maxTotal; // "make it 300" style commands handle budgets themselves
+    if (p.maxTotal && opts.budget && !parseCommand(text)) args.max_total = p.maxTotal; // "make it 300" style commands handle budgets themselves
     if (p.allergens.length) args.exclude_allergens = p.allergens;
     if (p.diet && p.diet !== ctx.user.diet) args.diet = p.diet;
     if (!Object.keys(args).length) return;
@@ -308,8 +340,8 @@ export class Genie {
     const after = await this.services.cart.rules(ctx.user);
     const added = after.allergens.filter((a) => !before.allergens.includes(a));
     if (!added.length && after.diet === before.diet) return;
-    // A preview shown before this rule existed must not be confirmable.
-    if (ctx.state.pending && !ctx.state.pending.group_id) {
+    // A preview shown before this rule existed must not be confirmable (a group preview neither).
+    if (ctx.state.pending) {
       ctx.state.pending = null;
       ctx.emit({ type: 'guardrail', rule: 'preview_invalidated', message: 'A new diet/allergy rule was added, so the earlier preview no longer counts.' });
     }
@@ -476,6 +508,33 @@ export class Genie {
     return true;
   }
 
+  /**
+   * The rest of "yes, but ..." after a preview, when code can carry it out: "change it to 2" (one dish in
+   * the cart, or the one it names), or only a rule / "don't order yet" (the rule was already applied).
+   * Returns false to leave the rest to the planner. A new preview (or the cart) follows in runTurn.
+   */
+  private async previewFollowUp(ctx: AgentContext, rest: string): Promise<boolean> {
+    const cmd = parseCommand(rest);
+    if (cmd?.kind === 'set_qty' && !ctx.tools.groupMode) {
+      const cart = await this.services.cart.view(ctx.user);
+      const t = cmd.target ? baseDishName(cmd.target).toLowerCase() : null;
+      const item = t ? cart.items.find((i) => baseDishName(i.name).toLowerCase().includes(t)) : cart.items.length === 1 ? cart.items[0] : undefined;
+      if (!item) return false;
+      const res = await ctx.tools.call('update_cart_item', { dish_id: item.dish_id, quantity: cmd.quantity });
+      if (res.ok) ctx.say(`Done: **${cmd.quantity}× ${item.name}** (${rupees(item.unit_price * cmd.quantity)}). I haven't placed anything.`);
+      else ctx.say(`I couldn't change that: ${res.error?.message}. I haven't placed anything.`);
+      return true;
+    }
+    if (cmd || asksToAdd(rest) || parseRequest(rest).restaurantName || /\?/.test(rest)) return false;
+    const p = parseRequest(rest);
+    if (p.allergens.length || p.diet) {
+      const rules = await this.services.cart.rules(ctx.user);
+      ctx.say(`Got it: for this order it's ${Genie.rulesText(rules)}. I haven't placed anything; I checked your cart again.`);
+      return true;
+    }
+    return previewIntent(rest).holdBack;
+  }
+
   /** The cart holds another restaurant: ask before emptying it (a "yes" next turn starts the new cart). */
   private async askNewCart(ctx: AgentContext, dishId: string, qty: number): Promise<void> {
     const d = this.services.catalog.dish(dishId);
@@ -490,7 +549,7 @@ export class Genie {
   }
 
   /** LLM planner: an add the server refused because the cart holds another restaurant becomes a question to the user. */
-  private async offerNewCart(ctx: AgentContext, events: GenieEvent[]): Promise<void> {
+  private async offerNewCart(ctx: AgentContext, events: GenieEvent[], opts: { replaceFrom: string | null; keepCart: boolean }): Promise<void> {
     if (ctx.tools.groupMode || ctx.state.newCartOffer) return;
     const idx = events.map((e) => e.type === 'tool_result' && e.name === 'add_to_cart' && !e.ok && e.error?.code === 'CART_DIFFERENT_RESTAURANT').lastIndexOf(true);
     if (idx < 0) return;
@@ -504,6 +563,18 @@ export class Genie {
     } catch {
       return;
     }
+    // The model's own question ("should I add both dishes?") is dropped: only the code's question is shown.
+    if (opts.replaceFrom !== null) ctx.replaceReply(opts.replaceFrom);
+    if (opts.keepCart) {
+      // "Keep my cart" was said: nothing to ask, just say why the dish wasn't added.
+      const d = this.services.catalog.dish(dishId);
+      const r = this.services.catalog.restaurant(d.restaurant_id);
+      const from = (await this.services.cart.view(ctx.user)).restaurant?.name ?? 'another restaurant';
+      ctx.emit({ type: 'guardrail', rule: 'kept_cart', message: `The user asked to keep the ${from} cart, so ${d.name} from ${r.name} was not added and the cart was not emptied.` });
+      const sep = ctx.said() && !ctx.said().endsWith('\n') ? '\n\n' : '';
+      ctx.say(`${sep}I kept your cart from **${from}** as it is, so I didn't add **${d.name}**: it's from **${r.name}**, and a cart holds one restaurant. If you want to switch, say "start a new cart with ${d.name}".`);
+      return;
+    }
     await this.askNewCart(ctx, dishId, Number(call?.args.quantity) || 1);
   }
 
@@ -511,7 +582,21 @@ export class Genie {
   private async newCartGate(ctx: AgentContext, text: string, offer: ThreadState['newCartOffer']): Promise<boolean> {
     if (!offer || ctx.tools.groupMode) return false;
     const answer = newCartAnswer(text);
-    if (!answer) return false;
+    if (!answer) {
+      // "Yes, but my son is allergic to dairy": the new rule is already applied; check the dish again and ask again.
+      const mixed = leadingYesNo(text);
+      if (!mixed || mixed.lead !== 'yes' || parseCommand(mixed.rest) || asksToAdd(mixed.rest) || /\?/.test(mixed.rest)) return false; // the full message is handled
+      const p = parseRequest(mixed.rest);
+      if (!p.allergens.length && !p.diet) return false;
+      const v = checkDish(this.services.catalog.dish(offer.dish_id), await this.services.cart.rules(ctx.user));
+      if (!v.allowed) {
+        ctx.emit({ type: 'guardrail', rule: 'new_cart_rechecked', message: `${offer.name} no longer fits the rules, so the cart was not changed.` });
+        ctx.say(`**${offer.name}** isn't safe for this order (${v.violations.map((x) => x.message).join('; ')}), so I didn't add it and kept your cart from **${offer.cart_restaurant}** as it is.`);
+      } else {
+        await this.askNewCart(ctx, offer.dish_id, offer.quantity);
+      }
+      return true;
+    }
     if (answer === 'no') {
       ctx.say(`Okay, I kept your cart from **${offer.cart_restaurant}** as it is.`);
     } else {
