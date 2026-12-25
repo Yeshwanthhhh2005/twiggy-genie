@@ -304,6 +304,8 @@ export function createApp(services: Services, opts: { genie?: Genie } = {}) {
   }));
 
   api.get('/genie/welcome', requireUser, wrap(async (req, res) => res.json(await genie.welcome(req.user!.id))));
+  // "New chat": rules said in the previous chat end with it (when the cart is empty); returns the fresh cart.
+  api.post('/genie/new-chat', requireUser, wrap(async (req, res) => res.json(await genie.newChat(req.user!.id))));
   api.get('/genie/threads/:id', requireUser, wrap(async (req, res) => {
     const t = await genie.loadThread(req.user!.id, req.params.id);
     res.json({ thread_id: t.id, history: t.state.history, pending: t.state.pending });

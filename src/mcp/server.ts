@@ -272,7 +272,11 @@ export function createMcpServer(services: Services, userId: string): McpServer {
       outputSchema: searchOut,
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async (args) => run(async () => catalog.search(await me(), await cart.rules(await me()), args)),
+    async (args) =>
+      run(async () => {
+        const u = await me();
+        return catalog.search(u, await cart.rules(u), { ...args, budget_left: await cart.budgetLeft(u) });
+      }),
   );
 
   server.registerTool(

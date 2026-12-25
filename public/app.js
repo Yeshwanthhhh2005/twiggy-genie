@@ -180,10 +180,16 @@
     });
   }
 
-  $('#btn-new-chat').addEventListener('click', () => {
+  $('#btn-new-chat').addEventListener('click', async () => {
     state.threadId = null;
     localStorage.removeItem('genie_thread');
     $('#messages').innerHTML = '';
+    try {
+      // Rules said in the old chat end with it; redraw the cart panel right away.
+      renderCart((await api('/genie/new-chat', { method: 'POST' })).cart);
+    } catch {
+      refreshCart();
+    }
     loadWelcome();
   });
 
@@ -355,6 +361,12 @@
         break;
       case 'text':
         m.text += e.delta;
+        m.bubble.innerHTML = md(m.text);
+        scroll();
+        break;
+      case 'replace':
+        // A code check replaced the reply (e.g. it got dish safety wrong).
+        m.text = e.text;
         m.bubble.innerHTML = md(m.text);
         scroll();
         break;

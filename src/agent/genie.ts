@@ -11,6 +11,7 @@ import { newId } from '../services/auth.js';
 import type { Services } from '../services/index.js';
 import { LlmAgent } from './llmAgent.js';
 import { checkDish } from '../domain/guardrails.js';
+import { findSafetyProblems, safetyAnswer, type DishVerdictView } from './safety.js';
 import { isAffirmative, isNegative, parseCommand, parseExplicitEdit, parseGroupCommand, parseRequest, parseRuleRemoval, previewIntent, type GroupCommand, type RuleRemoval } from './parse.js';
 import { RulesAgent } from './rulesAgent.js';
 import { ToolRunner } from './tools.js';
@@ -102,13 +103,18 @@ export class Genie {
       reply += text;
       emit({ type: 'text', delta: text });
     };
+    const replaceReply = (text: string) => {
+      reply = text;
+      emit({ type: 'replace', text });
+    };
     const user = await this.services.auth.getUser(userId);
     // Rules said in an earlier chat (budget, a friend's allergy) belong to that chat's order. A new chat
     // with an empty cart starts from the profile only; with items still in the cart, they stay.
-    if (isNew && !(await this.services.cart.view(user)).items.length && (await this.services.cart.resetChatConstraints(userId))) {
+    if (isNew && (await this.newChat(userId)).reset) {
       emit({ type: 'guardrail', rule: 'new_chat_rules_reset', message: 'New chat with an empty cart: rules added in the previous chat were cleared (profile rules still apply).' });
+      emit({ type: 'cart', cart: await this.services.cart.view(user) });
     }
-    const ctx: AgentContext = { user, tools, state, emit, say, said: () => reply, cartSummary: cartSummary(await this.services.cart.view(user)) };
+    const ctx: AgentContext = { user, tools, state, emit, say, said: () => reply, replaceReply, cartSummary: cartSummary(await this.services.cart.view(user)) };
     await this.enterGroupMode(ctx);
     const turnUsage: Usage = { input_tokens: 0, output_tokens: 0, cost_usd: 0, llm_calls: 0 };
     const text = message.trim().slice(0, 2000);
@@ -119,6 +125,7 @@ export class Genie {
       const cartAtStart = await this.services.cart.view(user);
       ctx.cartSummary = cartSummary(cartAtStart);
       ctx.cartRestaurantId = tools.groupMode ? null : (cartAtStart.restaurant?.restaurant_id ?? null);
+      ctx.verdicts = Object.fromEntries((await this.verdicts(ctx)).map((v) => [v.dish_id, v]));
       ctx.rulesSummary = (await this.rulesSummary(user)) + (ctx.said() ? ` NOTE: the app already told the user: "${ctx.said().trim()}" Do not repeat that; go straight to the rest of the request.` : '');
       const versionBefore = (await this.services.cart.view(user)).version;
       const groupVersionBefore = tools.groupMode ? (await this.services.groups.current(user))?.version : undefined;
@@ -136,8 +143,11 @@ export class Genie {
         if (agent.name === 'llm') await this.guardMentions(ctx);
       } else if (!gated) {
         // "replace X with Y (and add Z)" names the dishes: done in code, on the cart's menu.
-        const edited = agent.name === 'llm' && (await this.explicitEdit(ctx, text));
+        // "Which of those are okay for him?" (rules planner): answered in code from the stored allergen data.
+        const edited = (agent.name === 'llm' && (await this.explicitEdit(ctx, text))) || (agent.name === 'rules' && (await this.answerSafetyQuestion(ctx, text)));
         const u = edited ? null : await agent.run(ctx, text);
+        // A reply that calls an unsafe dish safe, or suggests one, is replaced (not just followed by a warning).
+        const safetyReplaced = agent.name === 'llm' && !edited && (await this.guardSafety(ctx));
         if (u) {
           turnUsage.input_tokens += u.input_tokens ?? 0;
           turnUsage.output_tokens += u.output_tokens ?? 0;
@@ -171,11 +181,12 @@ export class Genie {
           }
         }
         this.guardClaims(ctx, events);
-        if (agent.name === 'llm') {
+        if (agent.name === 'llm' && !safetyReplaced) {
           this.guardUnavailable(ctx);
           this.guardComparisons(ctx);
           await this.guardMentions(ctx);
         }
+        if (!tools.groupMode) emit({ type: 'cart', cart: await this.services.cart.view(await this.services.auth.getUser(userId)) });
       }
     } catch (e: any) {
       console.error('[genie]', e);
@@ -225,6 +236,10 @@ export class Genie {
     if (ctx.state.pending && !ctx.state.pending.group_id) {
       ctx.state.pending = null;
       ctx.emit({ type: 'guardrail', rule: 'preview_invalidated', message: 'A new diet/allergy rule was added, so the earlier preview no longer counts.' });
+    }
+    const shownNow = (await this.verdicts(ctx)).filter((v) => v.scope === 'shown');
+    if (shownNow.length) {
+      ctx.emit({ type: 'guardrail', rule: 'shown_recheck', message: `Dishes shown earlier, re-checked against the new rule: ${shownNow.slice(0, 8).map((v) => `${v.name} ${v.status === 'safe' ? '✓' : v.status === 'unknown' ? '? (no allergen data)' : '✗'}`).join(', ')}` });
     }
     const unsafe = await this.services.cart.unsafeItems(ctx.user);
     if (unsafe.length) ctx.emit({ type: 'guardrail', rule: 'cart_recheck', message: `Cart re-checked against the new rule: ${unsafe.map((u) => u.name).join(', ')} not allowed.` });
@@ -279,6 +294,83 @@ export class Genie {
     }
     ctx.emit({ type: 'guardrail', rule: 'explicit_edit', message: `Carried out in code on ${cart.restaurant.name}'s menu: replace ${e.remove} with ${e.add.join(' + ')}` });
     ctx.say(lines.join('\n'));
+    return true;
+  }
+
+  /**
+   * Safety of every dish the user has seen (last search/menu, last suggestions) and of the cart,
+   * decided in code from the stored allergen data and the current rules.
+   */
+  private async verdicts(ctx: AgentContext): Promise<DishVerdictView[]> {
+    const rules = await this.services.cart.rules(ctx.user);
+    const out = new Map<string, DishVerdictView>();
+    const add = (dishId: string, restaurant: string, scope: DishVerdictView['scope']) => {
+      let d;
+      try {
+        d = this.services.catalog.dish(dishId);
+      } catch {
+        return;
+      }
+      if (out.has(d.id)) return;
+      const v = checkDish(d, rules);
+      const onlyUnknown = !v.allowed && v.violations.every((x) => x.unknown);
+      out.set(d.id, {
+        dish_id: d.id,
+        name: d.name,
+        restaurant: restaurant || this.services.catalog.restaurant(d.restaurant_id).name,
+        price: d.price,
+        status: v.allowed ? 'safe' : onlyUnknown ? 'unknown' : 'unsafe',
+        reasons: v.violations.map((x) => x.message),
+        scope,
+      });
+    };
+    for (const s of ctx.state.shown ?? []) add(s.dish_id, s.restaurant, 'shown');
+    for (const s of ctx.state.suggestions ?? []) add(s.dish_id, s.restaurant_name, 'shown');
+    if (!ctx.tools.groupMode) for (const i of (await this.services.cart.view(ctx.user)).items) add(i.dish_id, '', 'cart');
+    return [...out.values()];
+  }
+
+  private static rulesText(rules: { diet: string; allergens: string[] }): string {
+    return `${rules.diet} diet; ${rules.allergens.length ? `no ${rules.allergens.map((a) => a.replace('_', ' ')).join(', ')}` : 'no allergies set'}`;
+  }
+
+  /**
+   * Replaces a reply that calls an unsafe (or unknown) dish safe, or suggests an unsafe one, with a
+   * code-built answer from the stored allergen data. Returns true if it replaced the reply.
+   */
+  private async guardSafety(ctx: AgentContext): Promise<boolean> {
+    const reply = ctx.said();
+    if (!reply.trim()) return false;
+    const rules = await this.services.cart.rules(ctx.user);
+    const candidates = await this.verdicts(ctx);
+    // Bold dish names that aren't among them (e.g. from the model's memory) are resolved city-wide.
+    const known = new Set(candidates.map((c) => baseDishName(c.name).toLowerCase()));
+    for (const m of reply.matchAll(/\*\*([^*\n]+?)\*\*/g)) {
+      const name = m[1]!.trim();
+      if (name.length < 3 || known.has(baseDishName(name).toLowerCase())) continue;
+      const hit = this.services.catalog.lookupMention(name, ctx.user, rules);
+      if (hit.kind !== 'unsafe' || !hit.dish) continue;
+      known.add(baseDishName(name).toLowerCase());
+      candidates.push({ dish_id: hit.dish.id, name, restaurant: this.services.catalog.restaurant(hit.dish.restaurant_id).name, price: hit.dish.price, status: 'unsafe', reasons: (hit.violations ?? []).map((v) => v.message), scope: 'mention' });
+    }
+    const f = findSafetyProblems(reply, candidates);
+    if (!f.problems.length) return false;
+    ctx.emit({ type: 'guardrail', rule: 'safety_reply_replaced', message: `Reply replaced: it ${f.problems.join('; ')}` });
+    const dishes = f.referenced.length ? f.referenced : candidates.filter((c) => c.scope === 'shown');
+    ctx.replaceReply(safetyAnswer(dishes.slice(0, 8), Genie.rulesText(rules), rules.allergens));
+    return true;
+  }
+
+  /** Rules planner: "which of those are okay for him?" is answered from the stored allergen data. */
+  private async answerSafetyQuestion(ctx: AgentContext, text: string): Promise<boolean> {
+    if (!/\b(safe|okay|ok|fine|suitable|alright|can (?:he|she|they|i|we|my \w+) (?:have|eat))\b/i.test(text)) return false;
+    if (!/\b(those|these|them|they|which|any|it|cart|options?|dishes)\b/i.test(text)) return false;
+    const all = await this.verdicts(ctx);
+    const list = /\bcart\b/i.test(text) ? all.filter((v) => v.scope === 'cart') : all.filter((v) => v.scope === 'shown');
+    if (!list.length) return false;
+    const rules = await this.services.cart.rules(ctx.user);
+    ctx.emit({ type: 'guardrail', rule: 'safety_answer_from_data', message: `Answered from stored allergen data for ${list.length} dish(es).` });
+    ctx.say(safetyAnswer(list.slice(0, 8), Genie.rulesText(rules), rules.allergens));
     return true;
   }
 
@@ -616,9 +708,7 @@ export class Genie {
   private async guardMentions(ctx: AgentContext): Promise<void> {
     const reply = ctx.said();
     const rules = await this.services.cart.rules(ctx.user);
-    const refusing = REFUSING;
     const invented: string[] = [];
-    const unsafe: string[] = [];
     const seen = new Set<string>();
     // Pair markers left to right (a short span like **9** must not shift the pairing).
     for (const m of reply.matchAll(/\*\*([^*\n]+?)\*\*(\s*:)?/g)) {
@@ -633,18 +723,20 @@ export class Genie {
       // "No **paneer biryani** here" is an honest answer, not an invented dish.
       const saysUnavailable = /\b(no|not|isn'?t|aren'?t|couldn'?t|can'?t|unavailable|don'?t)\b/i.test(line.slice(0, Math.max(0, line.indexOf(m[0]))) + ' ' + line.slice(line.indexOf(m[0]) + m[0].length, line.indexOf(m[0]) + m[0].length + 25));
       if (hit.kind === 'unknown' && !saysUnavailable) invented.push(name);
-      if (hit.kind === 'unsafe') {
-        if (!refusing.test(line)) unsafe.push(`${name} (${(hit.violations ?? []).map((v) => v.message).join('; ')})`);
-      }
+      // Unsafe dishes are handled earlier by guardSafety, which replaces the reply.
     }
     if (invented.length) {
       ctx.emit({ type: 'guardrail', rule: 'no_invented_dishes', message: `Reply mentioned dishes not on any ${ctx.user.city} menu: ${invented.join(', ')}` });
       ctx.say(`\n\n_(Correction: ${invented.join(', ')} ${invented.length > 1 ? "aren't" : "isn't"} on any Twiggy menu in ${ctx.user.city}. I can only order dishes that show up in search results.)_`);
     }
-    if (unsafe.length) {
-      ctx.emit({ type: 'guardrail', rule: 'no_unsafe_recommendations', message: `Reply suggested dishes that conflict with the profile: ${unsafe.join(', ')}` });
-      ctx.say(`\n\n_(Careful: ${unsafe.join(', ')}. I won't add ${unsafe.length > 1 ? 'these' : 'it'} for you.)_`);
-    }
+  }
+
+  /** Starts a new chat: with an empty cart, rules said in the previous chat are cleared. Returns the cart to show. */
+  async newChat(userId: string): Promise<{ reset: boolean; cart: Awaited<ReturnType<Services['cart']['view']>> }> {
+    const user = await this.services.auth.getUser(userId);
+    const empty = !(await this.services.cart.view(user)).items.length;
+    const reset = empty && (await this.services.cart.resetChatConstraints(userId));
+    return { reset, cart: await this.services.cart.view(user) };
   }
 
   /** Welcome card: usual order (G2) and time-of-day suggestions (bonus). */

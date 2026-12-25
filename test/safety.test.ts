@@ -150,8 +150,13 @@ describe('2. dishes hidden by a rule are explained, not called unavailable', () 
     const u = await newUser({ diet: 'veg', allergens: [], city: 'Bengaluru' });
     const user = await fresh(u.id);
     const res = services.catalog.search(user, await services.cart.rules(user), { query: 'chicken biryani' });
-    for (const r of res.results) for (const d of r.matching_dishes) expect(d.name.toLowerCase()).toMatch(/chicken|biryani/);
-    expect(res.blocked_by).toEqual([]); // no chicken biryani here at all: "not available" is the honest answer
+    // No chicken biryani in Bengaluru at all: not a rule problem, so the results are labelled similar rice dishes.
+    expect(res.blocked_by).toEqual([]);
+    expect(res.notes.join(' ')).toMatch(/No "chicken biryani" in Bengaluru right now/);
+    for (const r of res.results) {
+      expect(r.name).not.toMatch(/Biryani Express/);
+      for (const d of r.matching_dishes) expect(d.category).toBe('rice');
+    }
   });
 
   it('marks chat rules as chat', async () => {

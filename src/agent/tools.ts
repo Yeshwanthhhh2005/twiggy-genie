@@ -168,7 +168,7 @@ export function summarize(name: string, o: ToolOutcome): string {
     case 'cancel_order':
       return `${d.order_id}: ${d.status}`;
     case 'set_order_constraints':
-      return `rules now: ${d.effective_rules?.diet}, no ${d.effective_rules?.allergens_excluded?.join('/') || '—'}${d.max_total ? `, max ${rupees(d.max_total)}` : ''}`;
+      return `rules now: ${d.effective_rules?.diet}, ${d.effective_rules?.allergens_excluded?.length ? `no ${d.effective_rules.allergens_excluded.join('/')}` : 'no allergies set'}${d.max_total ? `, max ${rupees(d.max_total)}` : ''}`;
     case 'get_profile':
       return `${d.user?.name}, ${d.user?.city}${d.usual ? ` · usual: ${d.usual.restaurant_name}` : ''}`;
     case 'list_orders':

@@ -154,17 +154,22 @@ describe('Genie code guardrails around the LLM', () => {
     expect((globalThis.fetch as any).mock.calls.length).toBe(0);
   });
 
-  it('invented dishes and unsafe recommendations in LLM text get a code correction', async () => {
+  it('invented dishes get a correction; an unsafe recommendation replaces the reply', async () => {
     process.env.LLM_API_KEY = 'test';
     const llmGenie = new Genie(services, { agent: 'llm' });
     const u = await user({ diet: 'jain', city: 'Bengaluru', allergens: ['gluten'] });
-    fakeLlm([{ content: 'Try **Vegetable Dhokla Supreme** or **Rava Upma** — both are lovely!' }]);
+    fakeLlm([{ content: 'Try **Vegetable Dhokla Supreme**, it is lovely!' }]);
+    const inv = await llmGenie.turn(u.id, 'jain food, gluten free');
+    expect((inv.events as any[]).filter((e) => e.type === 'guardrail').map((e) => e.rule)).toContain('no_invented_dishes');
+    expect(inv.reply).toMatch(/isn't on any Twiggy menu/);
+
+    fakeLlm([{ content: 'Try **Vegetable Dhokla Supreme** or **Rava Upma**, both are lovely!' }]);
     const r = await llmGenie.turn(u.id, 'jain food, gluten free');
     const rules = (r.events as any[]).filter((e) => e.type === 'guardrail').map((e) => e.rule);
-    expect(rules).toContain('no_invented_dishes');
-    expect(rules).toContain('no_unsafe_recommendations');
-    expect(r.reply).toMatch(/isn't on any Twiggy menu/);
-    expect(r.reply).toMatch(/Careful: Rava Upma/);
+    expect(rules).toContain('safety_reply_replaced');
+    expect(r.events.some((e: any) => e.type === 'replace')).toBe(true);
+    expect(r.reply).not.toMatch(/lovely/);
+    expect(r.reply).toMatch(/Rava Upma.*not safe/);
 
     // Short bold spans don't shift the pairing, and "No **X**" is not an invented-dish claim.
     fakeLlm([{ content: 'No **paneer biryani** in your city right now. You asked for **9**, but **3** are left.' }]);

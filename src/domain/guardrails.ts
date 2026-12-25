@@ -107,6 +107,8 @@ export interface Violation {
   allergen?: string;
   /** profile = saved in the user's profile; chat = stated in conversation for this order. */
   source?: RuleSource;
+  /** The dish has no allergen data, so it can't be confirmed free of this allergen. */
+  unknown?: boolean;
   message: string;
 }
 
@@ -140,7 +142,7 @@ export function dietViolation(dish: Pick<Dish, 'name' | 'veg_type' | 'jain_frien
   }
 }
 
-export function allergenViolations(dish: Pick<Dish, 'name' | 'allergens' | 'veg_type'>, userAllergens: readonly string[], chatAllergens: readonly string[] = []): Violation[] {
+export function allergenViolations(dish: Pick<Dish, 'name' | 'allergens' | 'veg_type' | 'allergens_unknown'>, userAllergens: readonly string[], chatAllergens: readonly string[] = []): Violation[] {
   const contains = dishAllergens(dish);
   const out: Violation[] = [];
   for (const allergen of normalizeAllergenList(userAllergens)) {
@@ -154,6 +156,16 @@ export function allergenViolations(dish: Pick<Dish, 'name' | 'allergens' | 'veg_
         source: chat ? 'chat' : 'profile',
         message: `${dish.name} contains ${allergen.replace('_', ' ')}, ${chat ? 'which was ruled out in this chat for this order' : 'which is on your allergen list'}`,
       });
+    } else if (dish.allergens_unknown) {
+      // Missing allergen data is "unknown", never "safe".
+      out.push({
+        type: 'allergen',
+        code: 'ALLERGEN_CONFLICT',
+        allergen,
+        unknown: true,
+        source: chatAllergens.includes(allergen) ? 'chat' : 'profile',
+        message: `${dish.name} has no allergen information, so it can't be confirmed free of ${allergen.replace('_', ' ')}`,
+      });
     }
   }
   return out;
@@ -166,7 +178,7 @@ export interface DishVerdict {
 
 /** Single source of truth for "may this user eat this dish?". */
 export function checkDish(
-  dish: Pick<Dish, 'name' | 'allergens' | 'veg_type' | 'jain_friendly'>,
+  dish: Pick<Dish, 'name' | 'allergens' | 'veg_type' | 'jain_friendly' | 'allergens_unknown'>,
   rules: { diet: Diet; allergens: readonly string[]; sources?: RuleSources },
 ): DishVerdict {
   const violations: Violation[] = [];

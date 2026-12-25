@@ -1,9 +1,10 @@
 import type { LlmConfig } from '../config.js';
 import { config } from '../config.js';
 import { baseDishName } from '../domain/categories.js';
-import { rupees } from '../domain/text.js';
+import { normalize, rupees } from '../domain/text.js';
 import { streamCompletion, toToolSpec, type ChatMessage, type ToolSpec } from './llm.js';
-import { mentionsCancel, parseRequest } from './parse.js';
+import { isAffirmative, isNegative, mentionsCancel, parseCommand, parseRequest } from './parse.js';
+import { verdictLabel } from './safety.js';
 import { mealOfDay } from './rulesAgent.js';
 import type { Agent, AgentContext, ThreadState, Usage } from './types.js';
 
@@ -65,8 +66,10 @@ ${ctx.group ? `- GROUP ORDER ${ctx.group.group_id}: the user is ${ctx.group.is_h
 - Awaiting confirmation of a preview: ${s.pending ? `yes, ${rupees(s.pending.total)} (the app handles the yes/no)` : 'no'}
 - Last order id: ${s.lastOrderId ?? 'none'}
 - Dishes from your last search/menu (numbered as you most likely listed them; use THESE dish_ids when the user picks one, e.g. "1" or "the second one"):
-${s.shown?.length ? s.shown.map((d, i) => `  ${i + 1}. ${d.name} (${d.restaurant}, ${rupees(d.price)}) dish_id=${d.dish_id}`).join('\n') : '  none'}
-Never guess a dish_id. Use one from a tool result or the list above; otherwise search again.`;
+${s.shown?.length ? s.shown.map((d, i) => `  ${i + 1}. ${d.name} (${d.restaurant}, ${rupees(d.price)}) dish_id=${d.dish_id}${ctx.verdicts?.[d.dish_id] ? ` -> ${verdictLabel(ctx.verdicts[d.dish_id]!)}` : ''}`).join('\n') : '  none'}
+Never guess a dish_id. Use one from a tool result or the list above; otherwise search again.
+SAFETY IS DECIDED BY CODE, NOT BY YOU: the SAFE / NOT SAFE / ALLERGEN INFO UNKNOWN labels above (and allowed_for_you in tool results) come from the stored allergen data and the current rules. When the user asks whether dishes are okay, answer with exactly those labels and their reasons. Never call a NOT SAFE or UNKNOWN dish safe, nut-free, dairy-free etc., and never judge it from the dish name. A reply that gets this wrong is replaced by the app.
+Never say a dish is not available unless you searched for it in this turn.`;
 }
 
 /**
@@ -102,6 +105,7 @@ type Shown = NonNullable<ThreadState['shown']>;
 function shownDishes(body: any): Shown {
   const out: Shown = [];
   const one = (d: any, restaurant: string) => ({ dish_id: d.dish_id, name: d.name, restaurant, price: d.price, eta_minutes: d.eta_minutes, rating: d.rating, spice_level: d.spice_level });
+  for (const extra of [body.from_named_restaurant, body.from_your_cart_restaurant]) if (extra) for (const d of extra.dishes ?? []) out.push(one(d, extra.name));
   if (Array.isArray(body.results)) for (const r of body.results) for (const d of r.dishes ?? []) out.push(one(d, r.name));
   if (Array.isArray(body.dishes)) for (const d of body.dishes) out.push(one(d, body.restaurant?.name ?? ''));
   return out.slice(0, 24);
@@ -152,6 +156,49 @@ export function compactForLlm(name: string, data: any): unknown {
   }
 }
 
+const UNAVAILABLE = /\b(not available|unavailable|isn'?t available|aren'?t available|no .{0,50}available|couldn'?t find|could not find|don'?t have|do not have|not on (?:the|any) menu|none right now|not offered|doesn'?t (?:have|offer|serve))\b/i;
+
+/**
+ * The user named a dish (and maybe a restaurant): make sure add_to_cart gets THAT dish. Models
+ * sometimes reuse a stale or wrong dish_id. Returns the dish_id to use, or an error for the model.
+ */
+async function checkAddTarget(ctx: AgentContext, args: Record<string, unknown>, message: string, lastReply: string, added: Set<string>): Promise<{ dishId?: string; note?: string; error?: string }> {
+  const text = ` ${normalize(message)} `;
+  const named = parseRequest(message).restaurantName;
+  type Cand = { dish_id: string; name: string; price: number; restaurant: string };
+  let pool: Cand[] = [];
+  let restaurantLabel = '';
+  if (named) {
+    const menu = await ctx.tools.call('get_menu', { restaurant_id: named });
+    if (menu.ok) {
+      restaurantLabel = menu.data.restaurant.name;
+      pool = menu.data.dishes.map((d: any) => ({ dish_id: d.dish_id, name: d.name, price: d.price, restaurant: menu.data.restaurant.name }));
+    }
+  }
+  if (!pool.length) pool = (ctx.state.shown ?? []).map((d) => ({ dish_id: d.dish_id, name: d.name, price: d.price, restaurant: d.restaurant }));
+  if (!pool.length) return {};
+  const full = pool.filter((d) => text.includes(` ${normalize(d.name)} `));
+  const base = pool.filter((d) => text.includes(` ${normalize(baseDishName(d.name))} `));
+  const cands = full.length ? full : base;
+  const id = String(args.dish_id ?? '').toUpperCase();
+  if (!cands.length) {
+    if (named && restaurantLabel && !pool.some((d) => d.dish_id === id)) {
+      return { error: `dish_id ${id} is not on ${restaurantLabel}'s menu, and no dish the user named is on it either. Search again with restaurant_id "${named}" and the dish words in query.` };
+    }
+    return {};
+  }
+  if (cands.some((d) => d.dish_id === id)) return { dishId: id };
+  // Several dishes can share a name (two "Dabeli (Regular)" at different prices): prefer the one the user was shown.
+  const shownIds = new Set((ctx.state.shown ?? []).map((d) => d.dish_id));
+  const fresh = cands.filter((d) => !added.has(d.dish_id));
+  const pickFrom = fresh.length ? fresh : cands;
+  const best =
+    pickFrom.find((d) => shownIds.has(d.dish_id) && lastReply.includes(rupees(d.price))) ??
+    pickFrom.find((d) => shownIds.has(d.dish_id)) ??
+    [...pickFrom].sort((a, b) => a.price - b.price)[0]!;
+  return { dishId: best.dish_id, note: `dish_id ${id || '(none)'} did not match what the user named; corrected to ${best.dish_id} (${best.name}, ${best.restaurant}, ${rupees(best.price)}).` };
+}
+
 export class LlmAgent implements Agent {
   readonly name = 'llm' as const;
   readonly model: string;
@@ -175,13 +222,35 @@ export class LlmAgent implements Agent {
     const allowCancel = mentionsCancel(message);
     let shown: ThreadState['shown'] | null = null;
     const userTexts = [...ctx.state.history.filter((h) => h.role === 'user').slice(-5).map((h) => h.content), message];
+    const lastReply = [...ctx.state.history].reverse().find((h) => h.role === 'assistant')?.content ?? '';
+    const asked = parseRequest(message);
+    const namedRestaurant = asked.restaurantName;
+    const asksForFood = !parseCommand(message) && !isAffirmative(message) && !isNegative(message) && !!(asked.dishQuery || namedRestaurant);
+    let searched = false;
+    let nudged = false;
+    const added = new Set<string>();
 
     for (let step = 0; step < MAX_STEPS; step++) {
+      const before = ctx.said();
       const res = await streamCompletion(this.cfg, messages, this.toolSpecs, (d) => ctx.say(d));
       usage.llm_calls++;
       usage.input_tokens += res.usage.input_tokens;
       usage.output_tokens += res.usage.output_tokens;
-      if (!res.toolCalls.length) break;
+      if (!res.toolCalls.length) {
+        // "Not available" without a search in this turn is not allowed: take it back and make the model search.
+        if (asksForFood && !searched && !nudged && step < MAX_STEPS - 2 && UNAVAILABLE.test(res.content)) {
+          nudged = true;
+          ctx.emit({ type: 'guardrail', rule: 'search_before_unavailable', message: 'The model said "not available" without searching this turn; it was made to search first.' });
+          ctx.replaceReply(before);
+          messages.push({ role: 'assistant', content: res.content });
+          messages.push({
+            role: 'system',
+            content: `App check: you said it is not available without searching in this turn. Call search_restaurants now with the dish words in query${namedRestaurant ? ` and restaurant_id "${namedRestaurant}"` : ''}, then answer only from the results.`,
+          });
+          continue;
+        }
+        break;
+      }
       messages.push({ role: 'assistant', content: res.content || null, tool_calls: res.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments || '{}' } })) });
       for (const call of res.toolCalls) {
         let args: Record<string, unknown> = {};
@@ -204,14 +273,34 @@ export class LlmAgent implements Agent {
             const meal = parseRequest(message).meal;
             if (meal === 'lunch' || meal === 'dinner') args.meal = meal;
           }
+          let note: string | undefined;
+          if (call.name === 'add_to_cart' && !ctx.tools.groupMode) {
+            const check = await checkAddTarget(ctx, args, message, lastReply, added);
+            if (check.error) {
+              ctx.emit({ type: 'guardrail', rule: 'dish_id_checked', message: check.error });
+              messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: { code: 'DISH_MISMATCH', message: check.error } }) });
+              continue;
+            }
+            if (check.dishId && check.dishId !== String(args.dish_id ?? '').toUpperCase()) {
+              args.dish_id = check.dishId;
+              note = check.note;
+              ctx.emit({ type: 'guardrail', rule: 'dish_id_checked', message: check.note! });
+            }
+          }
+          if (call.name === 'search_restaurants' || call.name === 'get_menu') searched = true;
           const out = await ctx.tools.call(call.name, args);
+          if (out.ok && call.name === 'add_to_cart') added.add(String(args.dish_id).toUpperCase());
           const body: any = out.ok ? compactForLlm(call.name, out.data) : { error: out.error };
-          // Edits to a cart stay on its restaurant: show matches from that menu first.
-          if (out.ok && call.name === 'search_restaurants' && ctx.cartRestaurantId && !args.restaurant_id && args.query) {
-            const own = await ctx.tools.call('search_restaurants', { ...args, restaurant_id: ctx.cartRestaurantId });
+          if (note) body.note = note;
+          // Dish + restaurant together: matches from the restaurant the user named (or the cart's) come first.
+          const prefer = namedRestaurant ?? ctx.cartRestaurantId;
+          if (out.ok && call.name === 'search_restaurants' && prefer && !args.restaurant_id && args.query) {
+            const own = await ctx.tools.call('search_restaurants', { ...args, restaurant_id: prefer });
             const r0 = own.ok ? own.data.results[0] : null;
             if (r0?.matching_dishes?.length) {
-              body.from_your_cart_restaurant = { ...(compactForLlm('search_restaurants', { ...own.data, results: [r0] }) as any).results[0], note: 'Your cart is from this restaurant; add from here unless the user asks for another place.' };
+              const block = { ...(compactForLlm('search_restaurants', { ...own.data, results: [r0] }) as any).results[0] };
+              if (namedRestaurant) body.from_named_restaurant = { ...block, note: 'The user named this restaurant; use these dishes.' };
+              else body.from_your_cart_restaurant = { ...block, note: 'Your cart is from this restaurant; add from here unless the user asks for another place.' };
             }
           }
           if (out.ok && (call.name === 'search_restaurants' || call.name === 'get_menu')) shown = shownDishes(body);

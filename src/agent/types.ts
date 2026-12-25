@@ -5,6 +5,8 @@ import type { ToolRunner } from './tools.js';
 export type GenieEvent =
   | { type: 'meta'; agent: 'llm' | 'rules'; model?: string; thread_id: string }
   | { type: 'text'; delta: string }
+  /** The reply so far is replaced by this text (a code check found it got safety wrong). */
+  | { type: 'replace'; text: string }
   | { type: 'tool_call'; id: string; name: string; args: Record<string, unknown> }
   | { type: 'tool_result'; id: string; name: string; ok: boolean; ms: number; summary: string; error?: { code: string; message: string } }
   | { type: 'guardrail'; rule: string; message: string }
@@ -80,6 +82,10 @@ export interface AgentContext {
   say: (text: string) => void;
   /** Whether the assistant has already produced any text this turn. */
   said: () => string;
+  /** Replaces everything said so far this turn (streamed to the UI as a 'replace' event). */
+  replaceReply: (text: string) => void;
+  /** Code-decided safety of the dishes the user has seen (by dish_id), for the model's context. */
+  verdicts?: Record<string, import('./safety.js').DishVerdictView>;
   /** Cart at the start of the turn, for the model's context. */
   cartSummary: string;
   /** Searches this turn whose matches were all hidden by a diet/allergy rule (set by the LLM planner). */

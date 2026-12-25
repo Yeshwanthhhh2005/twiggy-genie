@@ -20,7 +20,7 @@ Three pieces, one Node/TypeScript service:
 ```bash
 npm install
 npm run dev            # http://localhost:3000  (embedded Postgres in ./var/pgdata, no setup)
-npm test               # 61 tests: guardrails, auth, MCP contract over HTTP, Genie conversations, group orders
+npm test               # 93 tests: guardrails, auth, MCP contract over HTTP, Genie conversations, group orders
 npm run eval           # end-to-end eval over the sample intents (see Evals)
 ```
 
@@ -89,7 +89,7 @@ Every tool has a zod `inputSchema` and `outputSchema`; successful results carry 
 |---|---|
 | Never add a dish with the user's allergen | `src/domain/guardrails.ts`, called by `add_to_cart`, `update_cart_item`, `preview_order` and again inside `place_order`. Uses the dataset tags, **plus** inference from dish names (prawn → shellfish, paneer → dairy…) and `veg_type: egg`. |
 | Never break the diet | Same module: veg / eggetarian / Jain (requires `jain_friendly`, no root vegetables) / non-veg. Names like "chicken" fail a veg check even if mislabelled. |
-| Order-level constraints from the conversation | `set_order_constraints`: max total, extra allergens, stricter diet. Genie saves them in code on **every** message before the planner runs, including questions and edit commands, and for anyone eating the order ("my friend is allergic to dairy", "he can't have gluten", "nut allergy", "lactose intolerant"). A new rule re-checks the cart, warns about unsafe items and voids any earlier preview. Add, quantity change, preview and checkout all refuse unsafe dishes. Only an explicit request ("remove the dairy restriction") removes a rule added in chat; profile diet and allergens can't be switched off from chat. |
+| Order-level constraints from the conversation | `set_order_constraints`: max total, extra allergens, stricter diet. Genie saves them in code on **every** message before the planner runs, including questions and edit commands, and for anyone eating the order ("my friend is allergic to dairy", "he can't have gluten", "nut allergy", "lactose intolerant"). A new rule re-checks the cart and the dishes already shown, and voids any earlier preview. Which dishes are safe is decided in code from the allergen data. A reply that calls an unsafe dish safe is replaced, and missing allergen data is reported as unknown. Add, quantity change, preview and checkout all refuse unsafe dishes. Only an explicit request ("remove the dairy restriction") removes a rule added in chat; profile diet and allergens can't be switched off from chat. |
 | Ask again above ₹2,000 | Server: `requires_reconfirmation` plus `user_reconfirmed`. Genie: a second explicit "yes" is required before it even calls `place_order`. |
 | Group orders | Every item is checked against the person who added it, at add time, at preview and again at placement. Only the host can preview and place, and members can't place even with a valid confirmation id. If one person's dish contains another member's allergen, the preview flags it so it can be packed separately; it doesn't name whose allergy it is. Members can track the group's order; only the host can cancel it. |
 | Confirm before ordering | Server: confirmation id. Genie: **the LLM is never given `place_order`**. Only the code-level gate calls it, and only when the user's message is an explicit yes to a preview. |

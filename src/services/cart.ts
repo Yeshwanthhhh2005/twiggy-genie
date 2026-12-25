@@ -168,7 +168,7 @@ export class CartService {
       throw new DomainError(v.code, `${v.message}. Not added.`, 'Tell the user why, and offer the safe alternatives listed in details. Never work around this check.', {
         violations: verdict.violations.map((x) => x.message),
         ...(this.catalog.deliversTo(this.catalog.restaurant(dish.restaurant_id), user) ? {} : { note: `This dish is from a restaurant that does not deliver to the user's address in ${user.city}; it was probably the wrong dish_id.` }),
-        safe_alternatives: this.alternatives(user, dish, rules),
+        safe_alternatives: await this.alternatives(user, dish, rules),
       });
     }
     const r = this.catalog.restaurant(dish.restaurant_id);
@@ -180,15 +180,36 @@ export class CartService {
     }
   }
 
-  private alternatives(user: User, dish: Dish, rules: Rules) {
+  /** What is left of the order budget set in chat (undefined when there is none). */
+  async budgetLeft(user: User): Promise<number | undefined> {
+    const { max_total } = await this.constraints(user.id);
+    if (!max_total) return undefined;
+    const total = (await this.items(user.id)).reduce((s, i) => s + i.dish.price * i.quantity, 0);
+    return max_total - total;
+  }
+
+  /** Keeps the best-rated version of each dish (Regular, Combo, Special... are one option). */
+  private static oneVersionEach(list: Dish[]): Dish[] {
+    const seen = new Set<string>();
+    return list.filter((d) => {
+      const b = baseDishName(d.name).toLowerCase();
+      if (seen.has(b)) return false;
+      seen.add(b);
+      return true;
+    });
+  }
+
+  private async alternatives(user: User, dish: Dish, rules: Rules) {
     const r = this.catalog.restaurant(dish.restaurant_id);
     // Alternatives from a restaurant that can't deliver here would only mislead.
     if (!this.catalog.deliversTo(r, user) || !this.catalog.acceptingOrders(r)) return [];
     const cat = dishCategory(dish.name);
-    return this.catalog
+    const left = await this.budgetLeft(user);
+    const sorted = this.catalog
       .menuOf(r.id)
-      .filter((d) => d.id !== dish.id && checkDish(d, rules).allowed)
-      .sort((a, b) => Number(dishCategory(b.name) === cat) - Number(dishCategory(a.name) === cat) || b.rating - a.rating)
+      .filter((d) => baseDishName(d.name) !== baseDishName(dish.name) && checkDish(d, rules).allowed && (left === undefined || d.price <= left))
+      .sort((a, b) => Number(dishCategory(b.name) === cat) - Number(dishCategory(a.name) === cat) || b.rating - a.rating);
+    return CartService.oneVersionEach(sorted)
       .slice(0, 3)
       .map((d) => ({ dish_id: d.id, name: d.name, price: d.price, spice_level: d.spice_level, rating: d.rating }));
   }
@@ -321,12 +342,17 @@ export class CartService {
     const dish = this.catalog.dish(dishId);
     const rules = await this.rules(user);
     const cat = dishCategory(dish.name);
-    return this.catalog
+    // Swapping frees this dish's share of the budget.
+    const left = await this.budgetLeft(user);
+    const inCart = (await this.items(user.id)).find((i) => i.dish.id === dish.id);
+    const cap = left === undefined ? undefined : left + (inCart ? inCart.dish.price * inCart.quantity : 0);
+    const sorted = this.catalog
       .menuOf(dish.restaurant_id)
       .filter((d) => baseDishName(d.name) !== baseDishName(dish.name) && checkDish(d, rules).allowed)
       .filter((d) => !opts.lessSpicy || d.spice_level < dish.spice_level)
       .filter((d) => !opts.cheaper || d.price < dish.price)
-      .sort((a, b) => Number(dishCategory(b.name) === cat) - Number(dishCategory(a.name) === cat) || b.rating - a.rating)
-      .slice(0, opts.limit ?? 3);
+      .filter((d) => cap === undefined || d.price * (inCart?.quantity ?? 1) <= cap)
+      .sort((a, b) => Number(dishCategory(b.name) === cat) - Number(dishCategory(a.name) === cat) || b.rating - a.rating);
+    return CartService.oneVersionEach(sorted).slice(0, opts.limit ?? 3);
   }
 }

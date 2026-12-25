@@ -42,6 +42,8 @@ export interface Dish {
   jain_friendly: boolean;
   spice_level: number;
   allergens: string[];
+  /** True when the source data had no allergen list: such a dish is never called safe for an allergy. */
+  allergens_unknown?: boolean;
   price: number;
   prep_minutes: number;
   rating: number;

@@ -69,6 +69,8 @@ export interface SearchParams {
   sort?: 'relevance' | 'rating' | 'eta' | 'price';
   /** The meal the user asked for: for lunch/dinner, mains come before snacks and desserts. */
   meal?: 'breakfast' | 'lunch' | 'dinner' | 'snack';
+  /** Set by the server, not the caller: what is left of the order budget. Dearer dishes can't be added, so they are left out. */
+  budget_left?: number;
   limit?: number;
 }
 
@@ -137,7 +139,7 @@ export class Catalog {
     for (const d of read('dishes.json').sort(byId)) {
       const dish: Dish = {
         id: d.id, restaurant_id: d.restaurant_id, name: d.name, veg_type: d.veg_type, jain_friendly: !!d.jain_friendly,
-        spice_level: d.spice_level, allergens: d.allergens ?? [], price: d.price, prep_minutes: d.prep_minutes, rating: d.rating,
+        spice_level: d.spice_level, allergens: Array.isArray(d.allergens) ? d.allergens : [], allergens_unknown: !Array.isArray(d.allergens), price: d.price, prep_minutes: d.prep_minutes, rating: d.rating,
       };
       this.dishes.set(dish.id, dish);
       const list = this.byRestaurant.get(dish.restaurant_id) ?? [];
@@ -221,8 +223,14 @@ export class Catalog {
     };
   }
 
+  /** A restaurant id, or a restaurant name in the user's city ("Chaat House 49"): models sometimes pass the name. */
+  resolveRestaurantRef(ref: string, city: string): Restaurant | null {
+    const id = String(ref).trim().toUpperCase();
+    return this.restaurants.get(id) ?? this.findRestaurant(ref, city);
+  }
+
   menu(user: User, rules: Rules, restaurantId: string, onlyAllowed = false) {
-    const r = this.restaurant(restaurantId);
+    const r = this.resolveRestaurantRef(restaurantId, user.city) ?? this.restaurant(restaurantId);
     const dishes = this.menuOf(r.id)
       .map((d) => this.dishView(d, r, user, rules))
       .filter((d) => !onlyAllowed || d.allowed_for_you);
@@ -246,6 +254,15 @@ export class Catalog {
     const excluded = normalizeAllergenList([...rules.allergens, ...(p.exclude_allergens ?? [])]);
     const effective: Rules = { diet: rules.diet, allergens: excluded, sources: rules.sources };
     const notes: string[] = [];
+    // restaurant_id may be a name ("Chaat House 49"): resolve it instead of matching nothing.
+    let restaurantId: string | undefined;
+    if (p.restaurant_id) {
+      const r = this.resolveRestaurantRef(p.restaurant_id, user.city);
+      if (!r) notes.push(`Unknown restaurant "${p.restaurant_id}" in ${user.city}; searched everywhere instead.`);
+      restaurantId = r?.id;
+    }
+    const cap = p.budget_left !== undefined && p.budget_left > 0 ? p.budget_left : undefined;
+    let overBudget = 0;
     const sourceOf = (v: Violation): BlockedBy['source'] => {
       if (v.type === 'diet') return rules.sources?.diet ?? 'profile';
       if (!rules.allergens.includes(v.allergen!)) return 'search';
@@ -297,6 +314,10 @@ export class Catalog {
       if (category && view.category !== category) return false;
       if (vegOnly && d.veg_type !== 'veg') return false;
       if (p.max_price !== undefined && d.price > p.max_price) return false;
+      if (cap !== undefined && d.price > cap) {
+        overBudget++;
+        return false;
+      }
       if (p.min_rating !== undefined && d.rating < p.min_rating) return false;
       if (p.max_eta_minutes !== undefined && view.eta_minutes > p.max_eta_minutes) return false;
       if (p.spice_min !== undefined && d.spice_level < p.spice_min) return false;
@@ -310,6 +331,9 @@ export class Catalog {
       const dishT = new Set(tokens(d.name));
       const restT = new Set(tokens(r.name));
       const num = restaurantNumber(r.name);
+      // The restaurant's name counts only when the query clearly names it ("Chaat House 49", "biryani express"),
+      // not when a dish word happens to be in it ("biryani" is not a request for Biryani Express 31's desserts).
+      const restStrong = (!!num && qTokens.includes(num)) || qTokens.filter((t) => restT.has(t)).length >= 2;
       let score = 0;
       let matched = 0;
       let dishHit = false;
@@ -318,8 +342,8 @@ export class Catalog {
         const head = i === qTokens.length - 1 && qTokens.length > 1 ? 1.5 : 1;
         let s = 0;
         if (dishT.has(t)) s = 3 * head;
-        else if (num && t === num) s = 2.5;
-        else if (restT.has(t)) s = 2;
+        else if (restStrong && num && t === num) s = 2.5;
+        else if (restStrong && restT.has(t)) s = 2;
         else if (normalize(r.cuisine).split(' ').includes(t)) s = 1.5;
         else if ([...dishT].some((x) => x.startsWith(t) && t.length >= 4)) s = 1;
         if (s > 0) matched++;
@@ -338,7 +362,7 @@ export class Catalog {
       const groups = new Map<string, { r: Restaurant; view: RestaurantView; dishes: Array<DishView & { score: number }> }>();
       for (const r of this.restaurants.values()) {
         if (r.city !== user.city) continue;
-        if (p.restaurant_id && r.id !== p.restaurant_id) continue;
+        if (restaurantId && r.id !== restaurantId) continue;
         const rView = this.restaurantView(r, user);
         if (!rView.delivers_to_you) continue;
         const nameHit = qTokens.length > 0 && scoreText({ name: '' } as Dish, r, 'all') > 0;
@@ -377,7 +401,11 @@ export class Catalog {
     const preferCats = new Set<Category>();
     if (groups.size === 0 && qTokens.length > 1) {
       const second = run('any');
-      if (second.groups.size > 0) {
+      // Partial matches only on a modifier ("veg" in "veg biryani") are not the dish: if none has the
+      // head word, fall through to the similar-dish fallback below.
+      const head = qTokens[qTokens.length - 1]!;
+      const headHit = [...second.groups.values()].some((g) => g.dishes.some((d) => tokens(d.name).includes(head)));
+      if (second.groups.size > 0 && (headHit || exact.byRule.size > 0 || dishCategory(qTokens.join(' ')) === 'main')) {
         const hiddenExact = [...exact.byRule.values()].reduce((n, e) => Math.max(n, e.dishes.size), 0);
         if (hiddenExact) {
           for (const e of exact.byRule.values()) e.categories.forEach((c) => preferCats.add(c));
@@ -385,6 +413,23 @@ export class Catalog {
         } else notes.push(`No exact match for "${qTokens.join(' ')}"; showing partial matches.`);
         groups = second.groups;
         blocked = new Map([...blocked, ...second.blocked]);
+      }
+    }
+    // Still nothing and no rule hid it: the dish isn't sold here. Offer similar dishes of the same kind
+    // (other rice dishes for "veg biryani"), labelled as such, rather than unrelated ones.
+    if (groups.size === 0 && qTokens.length && exact.byRule.size === 0 && !category) {
+      const kind = dishCategory(qTokens.join(' '));
+      if (kind !== 'main' || /\b(curry|masala|dal|paneer|thali|korma|kadai)\b/.test(qTokens.join(' '))) {
+        const saved = qTokens;
+        qTokens = [];
+        category = kind;
+        const similar = run('all');
+        qTokens = saved;
+        if (similar.groups.size > 0) {
+          groups = similar.groups;
+          notes.push(`No "${saved.join(' ')}" in ${user.city} right now. The results are similar ${kind === 'rice' ? 'rice/biryani' : kind} dishes, not that dish.`);
+        } else notes.push(`No "${saved.join(' ')}" or similar ${kind} dishes in ${user.city} right now.`);
+        category = null;
       }
     }
     const blockedBy: BlockedBy[] = [...exact.byRule.values()].map((e) => ({
@@ -440,13 +485,14 @@ export class Catalog {
       notes.push('Every dish matching this request conflicts with the user\'s diet or allergens; suggest safe alternatives instead.');
     }
     if (results.length === 1) notes.push('Only 1 restaurant matches this request.');
+    if (overBudget) notes.push(`Dishes above the ₹${cap} left in this order's budget are not shown.`);
     const closedNamed = results.filter((x) => !x.g.view.accepting_orders);
     if (closedNamed.length) notes.push(`${closedNamed.map((x) => x.g.view.name).join(', ')} ${closedNamed.length > 1 ? 'are' : 'is'} closed and cannot take orders.`);
 
     return {
       city: user.city,
       applied_rules: { diet: effective.diet, allergens_excluded: excluded },
-      filters: compact({ query: p.query, restaurant_id: p.restaurant_id, cuisine, category, meal: p.meal, veg_only: vegOnly || undefined, max_price: p.max_price, min_rating: p.min_rating, max_eta_minutes: p.max_eta_minutes, spice_min: p.spice_min, spice_max: p.spice_max, light: p.light, sort }),
+      filters: compact({ query: p.query, restaurant_id: restaurantId ?? p.restaurant_id, budget_left: cap, cuisine, category, meal: p.meal, veg_only: vegOnly || undefined, max_price: p.max_price, min_rating: p.min_rating, max_eta_minutes: p.max_eta_minutes, spice_min: p.spice_min, spice_max: p.spice_max, light: p.light, sort }),
       total_restaurants: results.length,
       results: results.slice(0, limit).map(({ g, eta }) => ({
         ...g.view,
