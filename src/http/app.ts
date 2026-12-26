@@ -10,6 +10,7 @@ import { createMcpServer } from '../mcp/server.js';
 import { publicUser } from '../services/auth.js';
 import type { Services } from '../services/index.js';
 import type { OrderEvent } from '../services/orders.js';
+import { log, newStats, round, withStats } from '../timing.js';
 
 const COOKIE = 'twiggy_session';
 
@@ -138,6 +139,11 @@ export function createApp(services: Services, opts: { genie?: Genie } = {}) {
 
   // ---------------------------------------------------------------- JSON API
   const api = express.Router();
+  // When the request arrived (set earlier by the serverless entry on Vercel, which also marks cold starts).
+  api.use((req, _res, next) => {
+    (req as any).timing ??= { t0: performance.now(), cold: false };
+    next();
+  });
   api.use(express.json({ limit: '64kb' }));
 
   api.get('/health', (_req, res) => res.json({ ok: true, ...catalog.stats, agent: genie.agentFor().name, db: services.db.kind }));
@@ -314,16 +320,49 @@ export function createApp(services: Services, opts: { genie?: Genie } = {}) {
     // request_id: the web app sends one per message and the same one on Retry, so a retried message runs once.
     const b = z.object({ message: z.string().trim().min(1).max(2000), thread_id: z.string().max(64).optional(), stream: z.boolean().optional(), request_id: z.string().min(8).max(64).optional() }).parse(req.body);
     const wantsStream = b.stream !== false && (req.headers.accept ?? '').includes('text/event-stream');
+    // Timing log for slow replies: durations and counts only (no message text, ids or secrets).
+    const tm = (req as any).timing as { t0: number; cold: boolean; app_ready_ms?: number };
+    const stats = newStats();
+    const handlerAt = performance.now();
+    let firstEventAt: number | null = null;
+    const report = (result: Awaited<ReturnType<Genie['turn']>> | null, error?: string) =>
+      log('genie_chat', {
+        cold: tm.cold,
+        app_ready_ms: tm.app_ready_ms ?? 0,
+        before_handler_ms: round(handlerAt - tm.t0), // startup + sign-in check
+        first_event_ms: firstEventAt === null ? null : round(firstEventAt - tm.t0),
+        total_ms: round(performance.now() - tm.t0),
+        stream: wantsStream,
+        agent: result?.agent,
+        tool_calls: result?.tool_calls,
+        llm_calls: result?.usage.llm_calls,
+        ...(result?.timing ?? {}),
+        db: stats,
+        ...(error ? { error } : {}),
+      });
     if (!wantsStream) {
-      const result = await genie.turn(req.user!.id, b.message, { threadId: b.thread_id, requestId: b.request_id });
+      const result = await withStats(stats, () => genie.turn(req.user!.id, b.message, { threadId: b.thread_id, requestId: b.request_id }));
+      report(result);
       return res.json(result);
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-    await genie.turn(req.user!.id, b.message, {
-      threadId: b.thread_id,
-      requestId: b.request_id,
-      onEvent: (e) => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`),
-    });
+    res.write(': connected\n\n'); // first byte now, so a slow first event shows as work, not as a stalled connection
+    try {
+      const result = await withStats(stats, () =>
+        genie.turn(req.user!.id, b.message, {
+          threadId: b.thread_id,
+          requestId: b.request_id,
+          onEvent: (e) => {
+            firstEventAt ??= performance.now();
+            res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+          },
+        }),
+      );
+      report(result);
+    } catch (e: any) {
+      report(null, String(e?.name ?? 'Error'));
+      throw e;
+    }
     res.end();
   }));
 

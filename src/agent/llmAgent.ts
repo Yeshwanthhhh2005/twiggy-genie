@@ -30,6 +30,8 @@ const LLM_TOOLS = new Set([
 ]);
 
 const MAX_STEPS = 8;
+/** All model calls of one chat turn together: past this, Genie stops and says so instead of keeping the user waiting. */
+const TURN_LLM_BUDGET_MS = 60_000;
 
 function systemPrompt(ctx: AgentContext): string {
   const u = ctx.user;
@@ -192,7 +194,7 @@ const DISH_ID = /^D\d{3,6}$/i;
  * The user named a dish (and maybe a restaurant): make sure add_to_cart gets THAT dish. Models
  * sometimes reuse a stale or wrong dish_id. Returns the dish_id to use, or an error for the model.
  */
-async function checkAddTarget(ctx: AgentContext, args: Record<string, unknown>, message: string, lastReply: string, added: Set<string>): Promise<{ dishId?: string; note?: string; error?: string }> {
+async function checkAddTarget(ctx: AgentContext, args: Record<string, unknown>, message: string, lastReply: string, added: Set<string>): Promise<{ dishId?: string; note?: string; error?: string; ask?: Array<{ dish_id: string; name: string; price: number; restaurant: string }> }> {
   const text = ` ${normalize(message)} `;
   const named = parseRequest(message).restaurantName;
   type Cand = { dish_id: string; name: string; price: number; restaurant: string };
@@ -207,10 +209,24 @@ async function checkAddTarget(ctx: AgentContext, args: Record<string, unknown>, 
   }
   if (!pool.length) pool = (ctx.state.shown ?? []).map((d) => ({ dish_id: d.dish_id, name: d.name, price: d.price, restaurant: d.restaurant }));
   if (!pool.length) return {};
-  const full = pool.filter((d) => text.includes(` ${normalize(d.name)} `));
+  // "kadai paneer combo" also contains "kadai paneer": the most specific name the user gave wins, version included.
+  const fullAll = pool.filter((d) => text.includes(` ${normalize(d.name)} `));
+  const full = fullAll.filter((d) => !fullAll.some((o) => normalize(o.name).length > normalize(d.name).length && ` ${normalize(o.name)} `.includes(` ${normalize(d.name)} `)));
   const base = pool.filter((d) => text.includes(` ${normalize(baseDishName(d.name))} `));
   const cands = full.length ? full : base;
   const id = String(args.dish_id ?? '').toUpperCase();
+  // No version given ("Kadai Paneer") and the named restaurant has several: ask, unless the user was shown one of them.
+  const versionGiven = full.some((d) => normalize(d.name) !== normalize(baseDishName(d.name)));
+  if (named && cands.length && !versionGiven) {
+    const bases = new Set(cands.map((d) => normalize(baseDishName(d.name))));
+    const versions = pool.filter((d) => bases.has(normalize(baseDishName(d.name))));
+    if (bases.size === 1 && new Set(versions.map((d) => normalize(d.name))).size > 1) {
+      const shownIds = new Set((ctx.state.shown ?? []).map((d) => d.dish_id));
+      const seen = versions.filter((d) => shownIds.has(d.dish_id) && lastReply.toLowerCase().includes(d.name.toLowerCase()));
+      if (seen.length === 1) return seen[0]!.dish_id === id ? { dishId: id } : { dishId: seen[0]!.dish_id, note: `dish_id ${id || '(none)'} corrected to ${seen[0]!.dish_id} (${seen[0]!.name}), the version the user was shown.` };
+      return { ask: versions };
+    }
+  }
   if (!cands.length) {
     if (named && restaurantLabel && !pool.some((d) => d.dish_id === id)) {
       return { error: `dish_id ${id} is not on ${restaurantLabel}'s menu, and no dish the user named is on it either. Search again with restaurant_id "${named}" and the dish words in query.` };
@@ -263,9 +279,17 @@ export class LlmAgent implements Agent {
     // Names of dishes seen this turn or earlier, by id (to spot the same dish added twice).
     const nameOf = (id: string) => [...(shown ?? []), ...(ctx.state.shown ?? [])].find((d) => d.dish_id === id.toUpperCase())?.name;
 
+    const deadline = performance.now() + TURN_LLM_BUDGET_MS;
     for (let step = 0; step < MAX_STEPS; step++) {
       const before = ctx.said();
-      const res = await streamCompletion(this.cfg, messages, this.toolSpecs, (d) => ctx.say(d));
+      const left = deadline - performance.now();
+      if (left < 3000) {
+        ctx.emit({ type: 'guardrail', rule: 'turn_time_limit', message: `Stopped after ${step} model call(s): the turn reached its ${TURN_LLM_BUDGET_MS / 1000}s limit.` });
+        ctx.say(`${before ? '\n\n' : ''}Sorry, this is taking longer than it should, so I stopped here. Nothing was ordered. Please try again.`);
+        break;
+      }
+      const res = await streamCompletion(this.cfg, messages, this.toolSpecs, (d) => ctx.say(d), undefined, { totalMs: left });
+      if (res.timing) ctx.timing?.llm.push(res.timing);
       usage.llm_calls++;
       usage.input_tokens += res.usage.input_tokens;
       usage.output_tokens += res.usage.output_tokens;
@@ -335,6 +359,12 @@ export class LlmAgent implements Agent {
               ctx.emit({ type: 'guardrail', rule: 'no_unasked_cart_replace', message: 'replace_cart dropped: the user did not ask to empty the cart. If it holds another restaurant, Genie asks first.' });
             }
             const check = await checkAddTarget(ctx, args, message, lastReply, added);
+            if (check.ask) {
+              const names = check.ask.map((d) => `${d.name} (${d.dish_id}, ${rupees(d.price)})`).join(', ');
+              ctx.versionAsk = { query: asked.dishQuery ?? '', restaurant: check.ask[0]!.restaurant, options: check.ask };
+              refuse('version_ambiguous', 'AMBIGUOUS_DISH', `The user didn't say which version, and ${check.ask[0]!.restaurant} has ${check.ask.length}: ${names}. Don't add; the app asks the user which one.`);
+              continue;
+            }
             if (check.error) {
               ctx.emit({ type: 'guardrail', rule: 'dish_id_checked', message: check.error });
               messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: { code: 'DISH_MISMATCH', message: check.error } }) });

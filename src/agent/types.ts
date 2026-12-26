@@ -100,6 +100,10 @@ export interface AgentContext {
   cartRestaurantId?: string | null;
   /** Rupees left for suggestions (this order's budget, else the profile's default budget), if any. */
   budgetLeft?: number;
+  /** Per-turn timing (for the slow-reply log): one entry per LLM call. */
+  timing?: { llm: Array<{ first_byte_ms: number | null; total_ms: number; status: number | null; retries: string[] }> };
+  /** Set when the user named a dish without its version and the restaurant has several: Genie asks which one. */
+  versionAsk?: { query: string; restaurant: string; options: Array<{ dish_id: string; name: string; price: number; restaurant: string }> } | null;
   /** The rules in force for this order and where each comes from (profile vs. this chat). */
   rulesSummary?: string;
   /** The user's open group order, if any: cart tools then act on it. */

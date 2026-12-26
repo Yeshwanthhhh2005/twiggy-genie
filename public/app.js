@@ -406,6 +406,12 @@
     state.busy = true;
     $('#btn-send').disabled = true;
     let finished = false;
+    // No reply text after 10 s (a slow start or a slow model): say so, so the chat doesn't look stuck.
+    const slow = setTimeout(() => {
+      if (finished) return;
+      if (!m.text) m.bubble.innerHTML = '<span class="muted still-working">Still working…</span>';
+      else m.meta.textContent = 'Still working…';
+    }, 10_000);
     try {
       let res;
       try {
@@ -448,6 +454,8 @@
         m.bubble.innerHTML = md(`Sorry, I couldn't send that: ${err.message}`);
       }
     } finally {
+      clearTimeout(slow);
+      if (m.meta.textContent === 'Still working…') m.meta.textContent = '';
       state.busy = false;
       $('#btn-send').disabled = false;
       $('#input').focus();

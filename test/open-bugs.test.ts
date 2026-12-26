@@ -171,7 +171,7 @@ describe('A2. the chat matches the real order', () => {
     const g = new Genie(services, { agent: 'rules' });
     const u = await newUser({ diet: 'veg', allergens: [], city: 'Bengaluru' });
     await services.cart.add(u, 'D0916', 1);
-    const t1 = await g.turn(u.id, 'dal makhani from Chaat House 49');
+    const t1 = await g.turn(u.id, 'dal makhani (combo) from Chaat House 49');
     expect((await cartOf(u.id)).items.map((i) => i.dish_id)).toEqual(['D0916']);
     expect(t1.reply).toMatch(/Should I empty it/);
     await g.turn(u.id, 'yes', { threadId: t1.thread_id });
@@ -193,10 +193,10 @@ describe('A2. the chat matches the real order', () => {
   it('a retried message (same request id) runs once: no second add, no second order', async () => {
     const g = new Genie(services, { agent: 'rules' });
     const u = await newUser({ diet: 'veg', allergens: [], city: 'Bengaluru' });
-    const t1 = await g.turn(u.id, 'one dal makhani from Chaat House 49', { requestId: 'req-add-0001' });
+    const t1 = await g.turn(u.id, 'one dal makhani (combo) from Chaat House 49', { requestId: 'req-add-0001' });
     const before = await cartOf(u.id);
     expect(before.items).toHaveLength(1);
-    const again = await g.turn(u.id, 'one dal makhani from Chaat House 49', { requestId: 'req-add-0001' });
+    const again = await g.turn(u.id, 'one dal makhani (combo) from Chaat House 49', { requestId: 'req-add-0001' });
     expect(guard(again, 'retry_deduplicated')).toBe(true);
     expect(again.reply).toBe(t1.reply);
     expect(again.thread_id).toBe(t1.thread_id);
@@ -210,7 +210,7 @@ describe('A2. the chat matches the real order', () => {
     expect(retry.events.filter((e: any) => e.type === 'order')).toHaveLength(1); // the same order card, replayed
     expect(await services.orders.list(await fresh(u.id), 10)).toHaveLength(1);
     // Without a thread id (the first message failed before the client learnt it), it is still found.
-    const noThread = await g.turn(u.id, 'one dal makhani from Chaat House 49', { requestId: 'req-add-0001' });
+    const noThread = await g.turn(u.id, 'one dal makhani (combo) from Chaat House 49', { requestId: 'req-add-0001' });
     expect(noThread.thread_id).toBe(t1.thread_id);
   });
 
@@ -421,7 +421,7 @@ describe('C. profile, sign-up, welcome, new chat and group text', () => {
   it('7. "start a group order" works while a solo preview is pending, and a later "yes" places nothing', async () => {
     const g = new Genie(services, { agent: 'rules' });
     const u = await newUser({ diet: 'veg', allergens: [], city: 'Bengaluru' });
-    const t1 = await g.turn(u.id, 'one dal makhani from Chaat House 49');
+    const t1 = await g.turn(u.id, 'one dal makhani (combo) from Chaat House 49');
     expect(t1.events.some((e: any) => e.type === 'preview')).toBe(true);
     const t2 = await g.turn(u.id, 'start a group order', { threadId: t1.thread_id });
     expect(t2.reply).toMatch(/Group order \*\*GRP-/);
@@ -432,7 +432,7 @@ describe('C. profile, sign-up, welcome, new chat and group text', () => {
 
   it('8. the chat endpoint accepts a request id, and a retry over HTTP is answered without running again', async () => {
     const { token } = await (await signup({ city: 'Bengaluru', address: '12 Indiranagar 100ft Road' })).json();
-    const send = () => req('/api/genie/chat', 'POST', { message: 'one dal makhani from Chaat House 49', request_id: 'web-retry-0001', stream: false }, token).then((r) => r.json());
+    const send = () => req('/api/genie/chat', 'POST', { message: 'one dal makhani (combo) from Chaat House 49', request_id: 'web-retry-0001', stream: false }, token).then((r) => r.json());
     const first: any = await send();
     const second: any = await send();
     expect(second.reply).toBe(first.reply);

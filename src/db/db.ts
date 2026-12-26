@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import { config } from '../config.js';
+import { recordConnectionWait, recordQuery } from '../timing.js';
 
 /**
  * Storage is Postgres. In production that is Neon (or any Postgres) via DATABASE_URL; locally and
@@ -281,12 +282,18 @@ async function openPostgres(url: string): Promise<DB> {
     connectionString: url,
     max: Number(process.env.DB_POOL_MAX ?? 5),
     idleTimeoutMillis: 10_000,
-    connectionTimeoutMillis: 15_000,
+    // A waking Neon compute answers in a few seconds; a connection that takes longer fails instead of hanging.
+    connectionTimeoutMillis: 10_000,
+    // Sockets of a frozen serverless instance can die silently: keep-alive finds them, and a query never hangs.
+    keepAlive: true,
+    query_timeout: 20_000,
   });
   pool.on('error', (e) => console.error('[db] idle client error', e.message));
   const wrap = (c: { query: (...a: any[]) => Promise<any> }): Executor => ({
     query: async (sql, params) => {
+      const t = performance.now();
       const r = await c.query(sql, params);
+      recordQuery(sql, performance.now() - t);
       return { rows: r.rows, changes: r.rowCount ?? 0 };
     },
     exec: async (sql) => {
@@ -297,7 +304,9 @@ async function openPostgres(url: string): Promise<DB> {
     'postgres',
     wrap(pool),
     async (fn) => {
+      const t = performance.now();
       const client = await pool.connect();
+      recordConnectionWait(performance.now() - t, pool);
       try {
         await client.query('BEGIN');
         const out = await fn(wrap(client));
@@ -321,7 +330,9 @@ async function openPglite(dir: string): Promise<DB> {
   await db.waitReady;
   const wrap = (c: { query: (...a: any[]) => Promise<any>; exec: (sql: string) => Promise<any> }): Executor => ({
     query: async (sql, params) => {
+      const t = performance.now();
       const r = await c.query(sql, params);
+      recordQuery(sql, performance.now() - t);
       return { rows: r.rows, changes: r.affectedRows ?? 0 };
     },
     exec: async (sql) => {
@@ -338,6 +349,11 @@ async function openPglite(dir: string): Promise<DB> {
 export async function openDb(file = config.dbPath): Promise<DB> {
   const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
   const db = url ? await openPostgres(url) : await openPglite(file);
+  // Every table and index already there (the usual cold start): skip the DDL. Running it takes an advisory
+  // lock and table locks, so instances starting together would wait for each other and for running writes.
+  const names = [...SCHEMA.matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]!);
+  const found = await db.get<{ n: number }>("SELECT count(DISTINCT relname)::int AS n FROM pg_class WHERE relname = ANY(?) AND relnamespace = 'public'::regnamespace", names);
+  if (found?.n === new Set(names).size) return db;
   // Serverless cold starts can run this concurrently; the advisory lock makes it one at a time.
   await db.tx(async () => {
     await db.get('SELECT pg_advisory_xact_lock(727274)');

@@ -113,8 +113,8 @@ describe('1. the yes/no shortcut runs only for a plain yes or no', () => {
     const g = llm();
     const u = await newUser({ diet: 'veg', allergens: [], city: 'Bengaluru' });
     await services.cart.add(u, 'D0916', 1); // Urban Co 37
-    fakeLlm([{ tool: { name: 'add_to_cart', args: { dish_id: 'D1205', quantity: 1 } } }, { content: 'Other restaurant.' }]);
-    const t1 = await g.turn(u.id, 'add the Kadai Paneer from Chaat House 49');
+    fakeLlm([{ tool: { name: 'add_to_cart', args: { dish_id: 'D1216', quantity: 1 } } }, { content: 'Other restaurant.' }]);
+    const t1 = await g.turn(u.id, 'add the Kadai Paneer (Combo) from Chaat House 49');
     expect(guard(t1, 'ask_before_new_cart')).toBe(true);
     fakeLlm([
       { tool: { name: 'add_to_cart', args: { dish_id: 'D1213', quantity: 1 } } },

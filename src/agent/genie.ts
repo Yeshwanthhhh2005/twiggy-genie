@@ -25,6 +25,8 @@ export interface TurnResult {
   latency_ms: number;
   usage: Usage;
   agent: string;
+  /** Where the time went (durations and counts only), for the slow-reply log. */
+  timing?: Record<string, unknown>;
 }
 
 /** Messages being handled on this instance, by user and request id (a retry waits for the first try). */
@@ -90,14 +92,21 @@ export class Genie {
   async turn(userId: string, message: string, opts: { threadId?: string; requestId?: string; onEvent?: (e: GenieEvent) => void } = {}): Promise<TurnResult> {
     if (!opts.requestId) return this.runTurn(userId, message, opts);
     const key = `${userId}:${opts.requestId}`;
+    const t0 = performance.now();
     const running = inFlight.get(key);
     if (running) await running.catch(() => {});
+    const t1 = performance.now();
     const done = await this.findRequest(userId, opts.requestId, opts.threadId);
-    if (done) return this.replay(userId, done, opts.onEvent);
+    const pre = { dedupe_wait_ms: Math.round(t1 - t0), find_request_ms: Math.round(performance.now() - t1) };
+    if (done) {
+      const r = await this.replay(userId, done, opts.onEvent);
+      return { ...r, timing: { ...pre, replayed: true } };
+    }
     const p = this.runTurn(userId, message, opts);
     inFlight.set(key, p);
     try {
-      return await p;
+      const r = await p;
+      return { ...r, timing: { ...pre, ...r.timing } };
     } finally {
       inFlight.delete(key);
     }
@@ -170,7 +179,9 @@ export class Genie {
       emit({ type: 'guardrail', rule: 'new_chat_rules_reset', message: 'New chat with an empty cart: rules added in the previous chat were cleared (profile rules still apply).' });
       emit({ type: 'cart', cart: await this.services.cart.view(user) });
     }
-    const ctx: AgentContext = { user, tools, state, emit, say, said: () => reply, replaceReply, cartSummary: cartSummary(await this.services.cart.view(user)) };
+    const ctx: AgentContext = { user, tools, state, emit, say, said: () => reply, replaceReply, cartSummary: cartSummary(await this.services.cart.view(user)), timing: { llm: [] } };
+    const setupMs = performance.now() - t0;
+    let agentMs = 0;
     await this.enterGroupMode(ctx);
     const turnUsage: Usage = { input_tokens: 0, output_tokens: 0, cost_usd: 0, llm_calls: 0 };
     const text = message.trim().slice(0, 2000);
@@ -216,6 +227,7 @@ export class Genie {
       }
       // The planner may add dishes only when the user asked to add or order something in this message.
       const runAgent = async () => {
+        const ta = performance.now();
         tools.addsBlocked = asksToAdd(text) ? null : `The user didn't ask to add anything in this message ("${text.slice(0, 80)}"). Answer it; offer to add, but don't add.`;
         // The rules planner gets the request without the yes/no that answered Genie's question ("No, keep my
         // cart. Add ..." -> "keep my cart. Add ..."), so "no" isn't read as part of the dish.
@@ -224,6 +236,7 @@ export class Genie {
           return await agent.run(ctx, agentText);
         } finally {
           tools.addsBlocked = null;
+          agentMs += performance.now() - ta;
         }
       };
       if (!gated && tools.groupMode) {
@@ -262,7 +275,7 @@ export class Genie {
           agent.name === 'llm' &&
           !edited &&
           !safetyReplaced &&
-          ((await this.guardRefusal(ctx, text)) || (await this.guardAvailability(ctx, text)) || (await this.guardCartFacts(ctx, events)));
+          ((await this.askWhichVersion(ctx, events)) || (await this.guardRefusal(ctx, text)) || (await this.guardAvailability(ctx, text)) || (await this.guardCartFacts(ctx, events)));
         // One question about the other restaurant's cart: the code's (the model's own version is dropped).
         if (agent.name === 'llm') await this.offerNewCart(ctx, events, { replaceFrom: safetyReplaced || factsReplaced ? null : saidBeforeAgent, keepCart: keepsCart(text) || (mixed?.lead === 'no' && !!offer) });
         if (u) {
@@ -326,11 +339,21 @@ export class Genie {
     state.usage.output_tokens += turnUsage.output_tokens;
     state.usage.cost_usd += turnUsage.cost_usd;
     state.usage.llm_calls += turnUsage.llm_calls;
+    const tSave = performance.now();
     await this.saveThread(userId, threadId, state);
+    const saveMs = performance.now() - tSave;
 
     const latency_ms = Math.round(performance.now() - t0);
+    const timing = {
+      turn_ms: latency_ms,
+      setup_ms: Math.round(setupMs),
+      agent_ms: Math.round(agentMs),
+      tools_ms: Math.round(tools.calls.reduce((n, c) => n + c.ms, 0)),
+      save_ms: Math.round(saveMs),
+      llm: ctx.timing?.llm ?? [],
+    };
     emit({ type: 'done', usage: turnUsage, tool_calls: tools.calls.length, latency_ms, agent: agent.name });
-    return { thread_id: threadId, reply: reply.trim(), events, tool_calls: tools.calls.length, latency_ms, usage: turnUsage, agent: agent.name };
+    return { thread_id: threadId, reply: reply.trim(), events, tool_calls: tools.calls.length, latency_ms, usage: turnUsage, agent: agent.name, timing };
   }
 
   /**
@@ -589,6 +612,24 @@ export class Genie {
     return true;
   }
 
+  /** The planner tried to add a dish named without its version ("Kadai Paneer") where several exist: ask which one, in code. */
+  private async askWhichVersion(ctx: AgentContext, events: GenieEvent[]): Promise<boolean> {
+    const v = ctx.versionAsk;
+    if (!v?.options.length || ctx.tools.groupMode) return false;
+    const ids = new Set(v.options.map((o) => o.dish_id));
+    const calls = new Map(events.filter((e) => e.type === 'tool_call').map((e: any) => [e.id, e.args]));
+    if (events.some((e) => e.type === 'tool_result' && e.name === 'add_to_cart' && e.ok && ids.has(String((calls.get(e.id) as any)?.dish_id ?? '').toUpperCase()))) return false;
+    const opts = [...v.options].sort((a, b) => a.price - b.price || a.name.length - b.name.length);
+    const menu = this.services.catalog.menu(ctx.user, await this.services.cart.rules(ctx.user), this.services.catalog.dish(opts[0]!.dish_id).restaurant_id);
+    ctx.state.shown = opts.map((o) => {
+      const d = menu.dishes.find((x) => x.dish_id === o.dish_id)!;
+      return { dish_id: d.dish_id, name: d.name, restaurant: o.restaurant, price: d.price, eta_minutes: d.eta_minutes, rating: d.rating, spice_level: d.spice_level };
+    });
+    ctx.emit({ type: 'guardrail', rule: 'version_ambiguous', message: `No version given and ${v.restaurant} has ${opts.length}: asked which one (nothing was added).` });
+    ctx.replaceReply(`**${v.restaurant}** has ${opts.length} versions of **${baseDishName(opts[0]!.name)}**:\n${opts.map((o, i) => `${i + 1}. **${o.name}** (${rupees(o.price)})`).join('\n')}\nWhich one should I add? Reply with the number or the full name.`);
+    return true;
+  }
+
   /** The dish the message asks about, by name, on the restaurant it names (else the cart's restaurant). */
   private askedDish(ctx: AgentContext, text: string): Dish | null {
     const p = parseRequest(leadingYesNo(text)?.rest ?? text);
@@ -599,10 +640,12 @@ export class Genie {
     if (!rid) return null;
     const menu = this.services.catalog.menuOf(rid);
     const toks = q.split(' ');
+    const all = menu.filter((d) => toks.every((t) => normalize(d.name).split(' ').includes(t)));
+    // The full name the user gave, version included ("Kadai Paneer (Combo)"), never a plain-name match of it.
     const exact = menu.find((d) => normalize(d.name) === q);
-    if (exact) return exact;
-    const all = menu.filter((d) => toks.every((t) => normalize(d.name).split(' ').includes(t))).sort((a, b) => a.name.length - b.name.length);
-    return all[0] ?? null;
+    if (exact && (q !== normalize(baseDishName(exact.name)) || new Set(all.map((d) => d.name)).size === 1)) return exact;
+    // No version given and several exist: not one dish.
+    return new Set(all.map((d) => d.name)).size === 1 ? all[0]! : null;
   }
 
   /**
@@ -789,7 +832,11 @@ export class Genie {
     const cart = await this.services.cart.view(ctx.user);
     if (!touched && !cart.items.length) return false;
     const problems: string[] = [];
-    const inCart = (name: string) => cart.items.some((i) => baseDishName(i.name).toLowerCase() === baseDishName(name).toLowerCase());
+    // A name with its version ("Kadai Paneer (Combo)") must be that exact dish in the cart; a plain name matches any version.
+    const inCart = (name: string) =>
+      normalize(name) !== normalize(baseDishName(name))
+        ? cart.items.some((i) => normalize(i.name) === normalize(name))
+        : cart.items.some((i) => baseDishName(i.name).toLowerCase() === baseDishName(name).toLowerCase());
     for (const sentence of reply.split(/(?<=[.!?])\s+|\n+/)) {
       for (const m of sentence.matchAll(/\b(?:total|subtotal|comes? to|altogether|in all|bill)\b[^₹\n]{0,30}₹\s?([\d,]+)|₹\s?([\d,]+)\s*(?:in total|total|altogether)\b/gi)) {
         const n = Number((m[1] ?? m[2])!.replace(/,/g, ''));

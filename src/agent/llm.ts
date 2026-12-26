@@ -17,6 +17,8 @@ export interface CompletionResult {
   toolCalls: Array<{ id: string; name: string; arguments: string }>;
   usage: { input_tokens: number; output_tokens: number };
   finishReason: string | null;
+  /** How long the provider took (for the slow-reply log). */
+  timing?: { first_byte_ms: number | null; total_ms: number; status: number | null; retries: string[] };
 }
 
 /**
@@ -29,6 +31,7 @@ export async function streamCompletion(
   tools: ToolSpec[],
   onText: (delta: string) => void,
   signal?: AbortSignal,
+  limits: { totalMs?: number } = {},
 ): Promise<CompletionResult> {
   const body: Record<string, unknown> = {
     model: cfg.model,
@@ -39,14 +42,18 @@ export async function streamCompletion(
     stream: true,
     stream_options: { include_usage: true },
   };
-  const FIRST_BYTE_TIMEOUT_MS = Number(process.env.LLM_FIRST_BYTE_TIMEOUT_MS ?? 20_000);
-  const IDLE_TIMEOUT_MS = Number(process.env.LLM_IDLE_TIMEOUT_MS ?? 30_000);
-  const TOTAL_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS ?? 90_000);
+  // A chat reply should start within seconds: a provider that hasn't answered in 15 s, or stalls for 20 s,
+  // is cut off with a clear error instead of keeping the user waiting (the turn has its own limit too).
+  const FIRST_BYTE_TIMEOUT_MS = Number(process.env.LLM_FIRST_BYTE_TIMEOUT_MS ?? 15_000);
+  const IDLE_TIMEOUT_MS = Number(process.env.LLM_IDLE_TIMEOUT_MS ?? 20_000);
+  const TOTAL_TIMEOUT_MS = Math.min(Number(process.env.LLM_TIMEOUT_MS ?? 45_000), limits.totalMs ?? Infinity);
+  const started = performance.now();
+  const timing: NonNullable<CompletionResult['timing']> = { first_byte_ms: null, total_ms: 0, status: null, retries: [] };
   // A provider can stall mid-stream. Without limits a chat turn (or an eval run) would hang forever.
   const ctrl = new AbortController();
   const abort = (why: string) => ctrl.abort(new Error(why));
   signal?.addEventListener('abort', () => abort('cancelled'), { once: true });
-  const total = setTimeout(() => abort(`LLM request took longer than ${TOTAL_TIMEOUT_MS / 1000}s`), TOTAL_TIMEOUT_MS);
+  const total = setTimeout(() => abort(`LLM request took longer than ${Math.round(TOTAL_TIMEOUT_MS / 1000)}s`), TOTAL_TIMEOUT_MS);
   let idle = setTimeout(() => abort(`LLM did not respond within ${FIRST_BYTE_TIMEOUT_MS / 1000}s`), FIRST_BYTE_TIMEOUT_MS);
   const touch = () => {
     clearTimeout(idle);
@@ -56,22 +63,30 @@ export async function streamCompletion(
     let res = await post(cfg, body, ctrl.signal);
     if (res.status === 400) {
       // Some providers reject stream_options; retry once without it.
+      timing.retries.push('400');
       delete body.stream_options;
       res = await post(cfg, body, ctrl.signal);
     }
-    if (res.status === 429 || res.status >= 500) {
+    // One retry for a rate limit or server error, only while there's time for it (waits at most 3 s).
+    if ((res.status === 429 || res.status >= 500) && performance.now() - started < 10_000) {
+      timing.retries.push(String(res.status));
+      const after = Number(res.headers.get('retry-after'));
       await res.body?.cancel().catch(() => {});
-      await new Promise((r) => setTimeout(r, 1500));
+      await new Promise((r) => setTimeout(r, Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 3000) : 1000));
       touch();
       res = await post(cfg, body, ctrl.signal);
     }
+    timing.status = res.status;
+    timing.first_byte_ms = Math.round(performance.now() - started);
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => '');
       throw new Error(`LLM request failed (${res.status}): ${text.slice(0, 300)}`);
     }
     touch();
     const watched = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ transform: (chunk, c) => { touch(); c.enqueue(chunk); } }));
-    return await parseStream(watched, onText, messages);
+    const out = await parseStream(watched, onText, messages);
+    timing.total_ms = Math.round(performance.now() - started);
+    return { ...out, timing };
   } catch (e: any) {
     if (ctrl.signal.aborted && ctrl.signal.reason instanceof Error) throw ctrl.signal.reason;
     throw e;

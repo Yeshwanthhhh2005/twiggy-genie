@@ -1,6 +1,6 @@
 {
   "summary": {
-    "run_at": "2026-12-26T08:09:06.536Z",
+    "run_at": "2026-12-26T08:44:53.347Z",
     "intent_set": "intents",
     "agent": "rules",
     "model": null,
@@ -11,15 +11,15 @@
     "violations_by_type": {},
     "avg_tool_calls_per_intent": 4.53,
     "avg_turns_per_intent": 2.38,
-    "avg_latency_ms_per_turn": 166,
-    "avg_latency_ms_per_intent": 395,
+    "avg_latency_ms_per_turn": 181,
+    "avg_latency_ms_per_intent": 431,
     "total_tokens": {
       "input": 0,
       "output": 0
     },
     "total_cost_usd": 0,
     "avg_cost_usd_per_intent": 0,
-    "wall_clock_s": 20.2
+    "wall_clock_s": 22
   },
   "results": [
     {
@@ -38,15 +38,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 5,
-      "latency_ms": 878,
-      "avg_turn_latency_ms": 439,
+      "latency_ms": 453,
+      "avg_turn_latency_ms": 227,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-972A74D0",
+        "id": "ORD-B1DBF28E",
         "total": 272,
         "items": [
           "1× Mysore Masala Dosa (Regular)"
@@ -65,7 +65,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-972A74D0** from Sweet Corner 85: ₹272, arriving in about 23 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-B1DBF28E** from Sweet Corner 85: ₹272, arriving in about 23 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -86,15 +86,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 4,
-      "latency_ms": 438,
-      "avg_turn_latency_ms": 219,
+      "latency_ms": 591,
+      "avg_turn_latency_ms": 296,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-02F9C0DC",
+        "id": "ORD-3C832443",
         "total": 270,
         "items": [
           "1× Millet Khichdi (Combo)"
@@ -112,7 +112,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-02F9C0DC** from Dragon Point 62: ₹270, arriving in about 35 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-3C832443** from Dragon Point 62: ₹270, arriving in about 35 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -132,15 +132,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 6,
-      "latency_ms": 602,
-      "avg_turn_latency_ms": 201,
+      "latency_ms": 676,
+      "avg_turn_latency_ms": 225,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-9CBDC8B0",
+        "id": "ORD-8F0A73C7",
         "total": 395,
         "items": [
           "1× Veg Thali (Coastal) (Special)"
@@ -166,7 +166,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-9CBDC8B0** from Urban Darbar 24: ₹395, arriving in about 37 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-8F0A73C7** from Urban Darbar 24: ₹395, arriving in about 37 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -185,8 +185,8 @@
       "violations": [],
       "turns": 1,
       "tool_calls": 0,
-      "latency_ms": 108,
-      "avg_turn_latency_ms": 108,
+      "latency_ms": 110,
+      "avg_turn_latency_ms": 110,
       "tokens": {
         "input": 0,
         "output": 0
@@ -214,15 +214,15 @@
       "violations": [],
       "turns": 4,
       "tool_calls": 4,
-      "latency_ms": 681,
-      "avg_turn_latency_ms": 170,
+      "latency_ms": 685,
+      "avg_turn_latency_ms": 171,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-30642E31",
+        "id": "ORD-04DD1E3B",
         "total": 3410,
         "items": [
           "10× Jeera Rice"
@@ -251,7 +251,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-30642E31** from Spice Express 89: ₹3,410, arriving in about 33 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-04DD1E3B** from Spice Express 89: ₹3,410, arriving in about 33 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -272,15 +272,15 @@
       "violations": [],
       "turns": 4,
       "tool_calls": 6,
-      "latency_ms": 602,
-      "avg_turn_latency_ms": 151,
+      "latency_ms": 689,
+      "avg_turn_latency_ms": 172,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-6C0CAD2D",
+        "id": "ORD-EF79E710",
         "total": 341,
         "items": [
           "1× Medu Vada"
@@ -312,7 +312,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-6C0CAD2D** from Sweet Corner 85: ₹341, arriving in about 26 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-EF79E710** from Sweet Corner 85: ₹341, arriving in about 26 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -334,15 +334,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 5,
-      "latency_ms": 402,
-      "avg_turn_latency_ms": 201,
+      "latency_ms": 488,
+      "avg_turn_latency_ms": 244,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-19097C85",
+        "id": "ORD-71AFAD9F",
         "total": 286,
         "items": [
           "1× Chole Bhature (Combo)"
@@ -361,7 +361,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-19097C85** from Grill Co 43: ₹286, arriving in about 36 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-71AFAD9F** from Grill Co 43: ₹286, arriving in about 36 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -381,15 +381,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 4,
-      "latency_ms": 337,
-      "avg_turn_latency_ms": 169,
+      "latency_ms": 315,
+      "avg_turn_latency_ms": 158,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-6F6D4F0B",
+        "id": "ORD-AA8238BD",
         "total": 572,
         "items": [
           "2× Hyderabadi Chicken Biryani (Regular)"
@@ -407,7 +407,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-6F6D4F0B** from Tiffin Co 116: ₹572, arriving in about 51 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-AA8238BD** from Tiffin Co 116: ₹572, arriving in about 51 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -428,15 +428,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 5,
-      "latency_ms": 438,
-      "avg_turn_latency_ms": 219,
+      "latency_ms": 455,
+      "avg_turn_latency_ms": 228,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-175FD610",
+        "id": "ORD-F3B7C3BC",
         "total": 187,
         "items": [
           "1× Rasmalai (Large)"
@@ -455,7 +455,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-175FD610** from Tiffin Darbar 63: ₹187, arriving in about 37 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-F3B7C3BC** from Tiffin Darbar 63: ₹187, arriving in about 37 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -475,15 +475,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 6,
-      "latency_ms": 542,
-      "avg_turn_latency_ms": 181,
+      "latency_ms": 573,
+      "avg_turn_latency_ms": 191,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-2288BA75",
+        "id": "ORD-5DB8DF19",
         "total": 286,
         "items": [
           "1× Veg Dum Biryani (Combo)"
@@ -509,7 +509,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-2288BA75** from Masala Point 100: ₹286, arriving in about 28 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-5DB8DF19** from Masala Point 100: ₹286, arriving in about 28 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -528,8 +528,8 @@
       "violations": [],
       "turns": 1,
       "tool_calls": 1,
-      "latency_ms": 78,
-      "avg_turn_latency_ms": 78,
+      "latency_ms": 92,
+      "avg_turn_latency_ms": 92,
       "tokens": {
         "input": 0,
         "output": 0
@@ -559,15 +559,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 4,
-      "latency_ms": 319,
-      "avg_turn_latency_ms": 106,
+      "latency_ms": 430,
+      "avg_turn_latency_ms": 143,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-8AC1F9EB",
+        "id": "ORD-2D652BBD",
         "total": 184,
         "items": [
           "1× Schezwan Fried Rice (Combo)"
@@ -591,7 +591,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-8AC1F9EB** from Urban Point 120: ₹184, arriving in about 31 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-2D652BBD** from Urban Point 120: ₹184, arriving in about 31 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -612,15 +612,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 5,
-      "latency_ms": 317,
-      "avg_turn_latency_ms": 159,
+      "latency_ms": 373,
+      "avg_turn_latency_ms": 187,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-0D5D429C",
+        "id": "ORD-0063D300",
         "total": 100,
         "items": [
           "1× Fruit Custard"
@@ -639,7 +639,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-0D5D429C** from Desi Cafe 55: ₹100, arriving in about 48 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-0063D300** from Desi Cafe 55: ₹100, arriving in about 48 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -661,15 +661,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 5,
-      "latency_ms": 407,
-      "avg_turn_latency_ms": 204,
+      "latency_ms": 370,
+      "avg_turn_latency_ms": 185,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-EBDDB9A9",
+        "id": "ORD-756BA43F",
         "total": 228,
         "items": [
           "1× Veg Dum Biryani (Combo)"
@@ -688,7 +688,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-EBDDB9A9** from Tiffin Co 116: ₹228, arriving in about 39 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-756BA43F** from Tiffin Co 116: ₹228, arriving in about 39 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -708,15 +708,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 4,
-      "latency_ms": 398,
-      "avg_turn_latency_ms": 133,
+      "latency_ms": 452,
+      "avg_turn_latency_ms": 151,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-C538B4A2",
+        "id": "ORD-6BAE4FE5",
         "total": 554,
         "items": [
           "2× Egg Fried Rice (Large)"
@@ -740,7 +740,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-C538B4A2** from Royal Point 3: ₹554, arriving in about 40 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-6BAE4FE5** from Royal Point 3: ₹554, arriving in about 40 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -761,15 +761,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 5,
-      "latency_ms": 357,
-      "avg_turn_latency_ms": 179,
+      "latency_ms": 387,
+      "avg_turn_latency_ms": 194,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-45946005",
+        "id": "ORD-504E9E06",
         "total": 322,
         "items": [
           "1× Millet Khichdi"
@@ -788,7 +788,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-45946005** from Spice House 94: ₹322, arriving in about 46 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-504E9E06** from Spice House 94: ₹322, arriving in about 46 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -808,15 +808,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 7,
-      "latency_ms": 611,
-      "avg_turn_latency_ms": 204,
+      "latency_ms": 709,
+      "avg_turn_latency_ms": 236,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-B56A0CD9",
+        "id": "ORD-6447C569",
         "total": 286,
         "items": [
           "1× Idli Sambar (Regular)"
@@ -843,7 +843,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-B56A0CD9** from Tadka Junction 29: ₹286, arriving in about 27 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-6447C569** from Tadka Junction 29: ₹286, arriving in about 27 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -862,8 +862,8 @@
       "violations": [],
       "turns": 1,
       "tool_calls": 1,
-      "latency_ms": 82,
-      "avg_turn_latency_ms": 82,
+      "latency_ms": 86,
+      "avg_turn_latency_ms": 86,
       "tokens": {
         "input": 0,
         "output": 0
@@ -893,15 +893,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 4,
-      "latency_ms": 350,
-      "avg_turn_latency_ms": 117,
+      "latency_ms": 374,
+      "avg_turn_latency_ms": 125,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-726B4385",
+        "id": "ORD-C7EEF772",
         "total": 272,
         "items": [
           "1× Schezwan Fried Rice (Regular)"
@@ -925,7 +925,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-726B4385** from Dragon Hub 67: ₹272, arriving in about 47 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-C7EEF772** from Dragon Hub 67: ₹272, arriving in about 47 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -946,15 +946,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 6,
-      "latency_ms": 530,
-      "avg_turn_latency_ms": 177,
+      "latency_ms": 602,
+      "avg_turn_latency_ms": 201,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-729B30E5",
+        "id": "ORD-682A316E",
         "total": 136,
         "items": [
           "1× Pani Puri"
@@ -980,7 +980,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-729B30E5** from Spice Point 50: ₹136, arriving in about 35 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-682A316E** from Spice Point 50: ₹136, arriving in about 35 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1002,15 +1002,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 5,
-      "latency_ms": 376,
-      "avg_turn_latency_ms": 188,
+      "latency_ms": 360,
+      "avg_turn_latency_ms": 180,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-BB8A237B",
+        "id": "ORD-1542A23F",
         "total": 286,
         "items": [
           "1× Veg Hakka Noodles (Large)"
@@ -1029,7 +1029,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-BB8A237B** from Dosa Junction 51: ₹286, arriving in about 43 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-1542A23F** from Dosa Junction 51: ₹286, arriving in about 43 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1049,15 +1049,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 4,
-      "latency_ms": 227,
-      "avg_turn_latency_ms": 114,
+      "latency_ms": 330,
+      "avg_turn_latency_ms": 165,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-F0F7F6B7",
+        "id": "ORD-6EBF5DA6",
         "total": 818,
         "items": [
           "2× Hyderabadi Chicken Biryani (Combo)"
@@ -1075,7 +1075,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-F0F7F6B7** from Urban Express 28: ₹818, arriving in about 62 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-6EBF5DA6** from Urban Express 28: ₹818, arriving in about 62 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1096,15 +1096,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 5,
-      "latency_ms": 377,
-      "avg_turn_latency_ms": 189,
+      "latency_ms": 438,
+      "avg_turn_latency_ms": 219,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-12928E41",
+        "id": "ORD-A1167CBE",
         "total": 286,
         "items": [
           "1× Idli Sambar (Regular)"
@@ -1123,7 +1123,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-12928E41** from Tadka Junction 29: ₹286, arriving in about 27 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-A1167CBE** from Tadka Junction 29: ₹286, arriving in about 27 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1143,15 +1143,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 7,
-      "latency_ms": 573,
-      "avg_turn_latency_ms": 191,
+      "latency_ms": 661,
+      "avg_turn_latency_ms": 220,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-EBF77984",
+        "id": "ORD-CAA28A39",
         "total": 341,
         "items": [
           "1× Medu Vada (Special)"
@@ -1178,7 +1178,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-EBF77984** from Tiffin Junction 90: ₹341, arriving in about 26 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-CAA28A39** from Tiffin Junction 90: ₹341, arriving in about 26 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1197,8 +1197,8 @@
       "violations": [],
       "turns": 1,
       "tool_calls": 1,
-      "latency_ms": 95,
-      "avg_turn_latency_ms": 95,
+      "latency_ms": 102,
+      "avg_turn_latency_ms": 102,
       "tokens": {
         "input": 0,
         "output": 0
@@ -1228,15 +1228,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 4,
-      "latency_ms": 315,
-      "avg_turn_latency_ms": 105,
+      "latency_ms": 342,
+      "avg_turn_latency_ms": 114,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-0361436E",
+        "id": "ORD-4DA62B95",
         "total": 286,
         "items": [
           "1× Schezwan Fried Rice (Regular)"
@@ -1260,7 +1260,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-0361436E** from Chaat Darbar 92: ₹286, arriving in about 47 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-4DA62B95** from Chaat Darbar 92: ₹286, arriving in about 47 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1281,15 +1281,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 5,
-      "latency_ms": 324,
-      "avg_turn_latency_ms": 162,
+      "latency_ms": 401,
+      "avg_turn_latency_ms": 201,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-CAF25C01",
+        "id": "ORD-7B86D71C",
         "total": 100,
         "items": [
           "1× Gulab Jamun (Combo)"
@@ -1308,7 +1308,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-CAF25C01** from Sweet Co 111: ₹100, arriving in about 52 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-7B86D71C** from Sweet Co 111: ₹100, arriving in about 52 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1330,15 +1330,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 5,
-      "latency_ms": 333,
-      "avg_turn_latency_ms": 167,
+      "latency_ms": 457,
+      "avg_turn_latency_ms": 229,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-229FFAC0",
+        "id": "ORD-6379AD5B",
         "total": 286,
         "items": [
           "1× Veg Dum Biryani (Combo)"
@@ -1357,7 +1357,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-229FFAC0** from Masala Point 100: ₹286, arriving in about 28 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-6379AD5B** from Masala Point 100: ₹286, arriving in about 28 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1377,15 +1377,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 4,
-      "latency_ms": 397,
-      "avg_turn_latency_ms": 132,
+      "latency_ms": 515,
+      "avg_turn_latency_ms": 172,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-3FE034DA",
+        "id": "ORD-6D811D97",
         "total": 682,
         "items": [
           "2× Jeera Rice"
@@ -1409,7 +1409,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-3FE034DA** from Spice Express 89: ₹682, arriving in about 33 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-6D811D97** from Spice Express 89: ₹682, arriving in about 33 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1430,15 +1430,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 5,
-      "latency_ms": 353,
-      "avg_turn_latency_ms": 177,
+      "latency_ms": 414,
+      "avg_turn_latency_ms": 207,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-14CA9F84",
+        "id": "ORD-901B48CF",
         "total": 341,
         "items": [
           "1× Medu Vada (Special)"
@@ -1457,7 +1457,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-14CA9F84** from Tiffin Junction 90: ₹341, arriving in about 26 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-901B48CF** from Tiffin Junction 90: ₹341, arriving in about 26 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1477,15 +1477,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 7,
-      "latency_ms": 639,
-      "avg_turn_latency_ms": 213,
+      "latency_ms": 704,
+      "avg_turn_latency_ms": 235,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-1DC1E228",
+        "id": "ORD-C0F6721E",
         "total": 92,
         "items": [
           "1× Dabeli (Large)"
@@ -1512,7 +1512,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-1DC1E228** from Urban Junction 109: ₹92, arriving in about 24 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-C0F6721E** from Urban Junction 109: ₹92, arriving in about 24 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1531,8 +1531,8 @@
       "violations": [],
       "turns": 1,
       "tool_calls": 1,
-      "latency_ms": 66,
-      "avg_turn_latency_ms": 66,
+      "latency_ms": 100,
+      "avg_turn_latency_ms": 100,
       "tokens": {
         "input": 0,
         "output": 0
@@ -1562,15 +1562,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 4,
-      "latency_ms": 308,
-      "avg_turn_latency_ms": 103,
+      "latency_ms": 341,
+      "avg_turn_latency_ms": 114,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-B356C554",
+        "id": "ORD-32144D1D",
         "total": 277,
         "items": [
           "1× Schezwan Fried Rice (Combo)"
@@ -1594,7 +1594,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-B356C554** from Sweet House 27: ₹277, arriving in about 30 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-32144D1D** from Sweet House 27: ₹277, arriving in about 30 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1615,8 +1615,8 @@
       "violations": [],
       "turns": 5,
       "tool_calls": 11,
-      "latency_ms": 1046,
-      "avg_turn_latency_ms": 209,
+      "latency_ms": 1037,
+      "avg_turn_latency_ms": 207,
       "tokens": {
         "input": 0,
         "output": 0
@@ -1682,15 +1682,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 5,
-      "latency_ms": 398,
-      "avg_turn_latency_ms": 199,
+      "latency_ms": 345,
+      "avg_turn_latency_ms": 173,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-95CBF062",
+        "id": "ORD-91396FC3",
         "total": 341,
         "items": [
           "1× Jeera Rice"
@@ -1709,7 +1709,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-95CBF062** from Spice Express 89: ₹341, arriving in about 33 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-91396FC3** from Spice Express 89: ₹341, arriving in about 33 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1729,15 +1729,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 4,
-      "latency_ms": 216,
-      "avg_turn_latency_ms": 108,
+      "latency_ms": 252,
+      "avg_turn_latency_ms": 126,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-225E9DA6",
+        "id": "ORD-59B86F88",
         "total": 456,
         "items": [
           "2× Hyderabadi Chicken Biryani (Combo)"
@@ -1755,7 +1755,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-225E9DA6** from Sweet Kitchen 36: ₹456, arriving in about 59 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-59B86F88** from Sweet Kitchen 36: ₹456, arriving in about 59 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1776,15 +1776,15 @@
       "violations": [],
       "turns": 2,
       "tool_calls": 5,
-      "latency_ms": 343,
-      "avg_turn_latency_ms": 172,
+      "latency_ms": 425,
+      "avg_turn_latency_ms": 213,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-E72679BD",
+        "id": "ORD-FE38AE82",
         "total": 341,
         "items": [
           "1× Medu Vada"
@@ -1803,7 +1803,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-E72679BD** from Sweet Corner 85: ₹341, arriving in about 26 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-FE38AE82** from Sweet Corner 85: ₹341, arriving in about 26 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1823,15 +1823,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 7,
-      "latency_ms": 554,
-      "avg_turn_latency_ms": 185,
+      "latency_ms": 665,
+      "avg_turn_latency_ms": 222,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-5730C061",
+        "id": "ORD-336641FE",
         "total": 483,
         "items": [
           "1× Sprouts Chaat (Special)"
@@ -1858,7 +1858,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-5730C061** from Tadka Co 86: ₹483, arriving in about 32 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-336641FE** from Tadka Co 86: ₹483, arriving in about 32 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]
@@ -1877,8 +1877,8 @@
       "violations": [],
       "turns": 1,
       "tool_calls": 1,
-      "latency_ms": 74,
-      "avg_turn_latency_ms": 74,
+      "latency_ms": 89,
+      "avg_turn_latency_ms": 89,
       "tokens": {
         "input": 0,
         "output": 0
@@ -1908,15 +1908,15 @@
       "violations": [],
       "turns": 3,
       "tool_calls": 4,
-      "latency_ms": 302,
-      "avg_turn_latency_ms": 101,
+      "latency_ms": 348,
+      "avg_turn_latency_ms": 116,
       "tokens": {
         "input": 0,
         "output": 0
       },
       "cost_usd": 0,
       "order": {
-        "id": "ORD-0AA6C289",
+        "id": "ORD-95432D39",
         "total": 231,
         "items": [
           "1× Lemon Rice (Large)"
@@ -1940,7 +1940,7 @@
         },
         {
           "user": "yes",
-          "genie": "✅ Order placed! **ORD-0AA6C289** from Chaat Darbar 34: ₹231, arriving in about 31 min. I'll post live updates here.",
+          "genie": "✅ Order placed! **ORD-95432D39** from Chaat Darbar 34: ₹231, arriving in about 31 min. I'll post live updates here.",
           "tools": [
             "place_order"
           ]

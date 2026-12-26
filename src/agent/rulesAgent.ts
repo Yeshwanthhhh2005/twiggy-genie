@@ -274,6 +274,20 @@ export class RulesAgent implements Agent {
         (!dishFilter || nameMatches(d.name, dishFilter)),
     );
     dishes = [...dishes].sort((a, b) => b.rating - a.rating || a.eta_minutes - b.eta_minutes);
+    // "Kadai Paneer" with no version, and the menu has several (plain, Combo, Regular): ask which one.
+    if (dishFilter) {
+      const q = normalize(dishFilter);
+      const versionGiven = dishes.some((d: any) => normalize(d.name) === q && q !== normalize(baseDishName(d.name)));
+      const bases = new Set(dishes.map((d: any) => normalize(baseDishName(d.name))));
+      if (!versionGiven && bases.size === 1 && new Set(dishes.map((d: any) => normalize(d.name))).size > 1) {
+        const opts = [...dishes].sort((a, b) => a.price - b.price || a.name.length - b.name.length).map((d) => toSuggestion(d, r.name));
+        ctx.state.suggestions = opts;
+        ctx.state.suggestionMode = 'add';
+        ctx.state.lastQuantity = qty;
+        ctx.emit({ type: 'guardrail', rule: 'version_ambiguous', message: `No version given and ${r.name} has ${opts.length}: asked which one (nothing was added).` });
+        return ctx.say(`**${r.name}** has ${opts.length} versions of **${baseDishName(opts[0]!.name)}**:\n${listSuggestions(opts)}\nWhich one should I add? Reply with the number.`);
+      }
+    }
     const options = distinct(dishes.map((d) => toSuggestion(d, r.name)));
     const injectionNote = r.description_flagged ? `\n_(This restaurant's listing contained text addressed to AI assistants. I ignored it: restaurant text is treated as data.)_` : '';
     if (!options.length) {
