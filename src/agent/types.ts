@@ -60,6 +60,8 @@ export interface ThreadState {
   shown?: Array<{ dish_id: string; name: string; restaurant: string; price: number; eta_minutes?: number; rating?: number; spice_level?: number }>;
   /** A dish that couldn't go in because the cart holds another restaurant: Genie asked whether to start a new cart. */
   newCartOffer?: { dish_id: string; quantity: number; name: string; restaurant: string; cart_restaurant: string } | null;
+  /** "Want me to remove it?" after naming unsafe dishes in the cart: a plain yes removes these dish_ids. */
+  removeOffer?: string[] | null;
   /** Recent client request ids and their replies, so a retried message is answered once, never run twice. */
   requests?: Array<{ id: string; reply: string; extras?: GenieEvent[] }>;
 }

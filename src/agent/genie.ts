@@ -5,7 +5,7 @@ import { nowIso } from '../db/db.js';
 import { baseDishName } from '../domain/categories.js';
 import { normalizeAllergenList } from '../domain/guardrails.js';
 import { normalize, rupees } from '../domain/text.js';
-import type { User } from '../domain/types.js';
+import type { Dish, User } from '../domain/types.js';
 import { createMcpServer } from '../mcp/server.js';
 import { newId } from '../services/auth.js';
 import type { Services } from '../services/index.js';
@@ -202,7 +202,18 @@ export class Genie {
       // An open "start a new cart?" question is answered by this message or dropped.
       const offer = state.newCartOffer ?? null;
       state.newCartOffer = null;
-      const gated = (await this.confirmationGate(ctx, text)) || (await this.newCartGate(ctx, text, offer)) || (groupCmd ? (await this.groupCommand(ctx, groupCmd), true) : false);
+      const removeOffer = state.removeOffer ?? null;
+      state.removeOffer = null;
+      const gated =
+        (await this.confirmationGate(ctx, text)) ||
+        (await this.newCartGate(ctx, text, offer)) ||
+        (await this.removeGate(ctx, text, removeOffer)) ||
+        (groupCmd ? (await this.groupCommand(ctx, groupCmd), true) : false);
+      if (gated && !tools.groupMode) {
+        // A reply decided in code ("kept your cart as it is") still names every unsafe dish left in the cart.
+        await this.guardCartSafety(ctx, events);
+        emit({ type: 'cart', cart: await this.services.cart.view(await this.services.auth.getUser(userId)) });
+      }
       // The planner may add dishes only when the user asked to add or order something in this message.
       const runAgent = async () => {
         tools.addsBlocked = asksToAdd(text) ? null : `The user didn't ask to add anything in this message ("${text.slice(0, 80)}"). Answer it; offer to add, but don't add.`;
@@ -245,8 +256,13 @@ export class Genie {
         const safetyReplaced = agent.name === 'llm' && !edited && (await this.guardSafety(ctx));
         // "Not available" / "blocked by your profile" for a dish a search finds, and dishes, totals or ETA
         // that don't match the real cart: the reply is replaced with facts from code.
+        // "Contains dairy, which your profile rules out": a diet/allergy refusal stands only if the code's check agrees,
+        // with the check's reason. Otherwise the dish is looked up (and added, if the user asked).
         const factsReplaced =
-          agent.name === 'llm' && !edited && !safetyReplaced && ((await this.guardAvailability(ctx, text)) || (await this.guardCartFacts(ctx, events)));
+          agent.name === 'llm' &&
+          !edited &&
+          !safetyReplaced &&
+          ((await this.guardRefusal(ctx, text)) || (await this.guardAvailability(ctx, text)) || (await this.guardCartFacts(ctx, events)));
         // One question about the other restaurant's cart: the code's (the model's own version is dropped).
         if (agent.name === 'llm') await this.offerNewCart(ctx, events, { replaceFrom: safetyReplaced || factsReplaced ? null : saidBeforeAgent, keepCart: keepsCart(text) || (mixed?.lead === 'no' && !!offer) });
         if (u) {
@@ -336,6 +352,8 @@ export class Genie {
     // A new request with a new budget replaces the old budget (it is per order).
     const res = await ctx.tools.call('set_order_constraints', args);
     if (!res.ok) return;
+    // The cart panel shows the rules and warnings: refresh it whenever a rule changes.
+    if (!ctx.tools.groupMode) ctx.emit({ type: 'cart', cart: await this.services.cart.view(ctx.user) });
     ctx.emit({ type: 'guardrail', rule: 'stated_constraints', message: `Enforcing for this order: ${[p.maxTotal && args.max_total ? `total ≤ ${rupees(p.maxTotal)}` : '', p.allergens.length ? `no ${p.allergens.join(', ')}` : '', args.diet ? `${args.diet} only` : ''].filter(Boolean).join(' · ')}` });
     const after = await this.services.cart.rules(ctx.user);
     const added = after.allergens.filter((a) => !before.allergens.includes(a));
@@ -548,6 +566,100 @@ export class Genie {
     ctx.say(`${sep}Your cart has items from **${from}**, and a cart holds one restaurant. Should I empty it and add **${qty > 1 ? `${qty}× ` : ''}${d.name}** from **${r.name}** (${rupees(d.price * qty)})? Reply **yes** to start a new cart, or **no** to keep your cart as it is.`);
   }
 
+  /** "Want me to remove it?" (unsafe dishes in the cart): a plain yes removes them, a plain no leaves them. */
+  private async removeGate(ctx: AgentContext, text: string, offer: string[] | null): Promise<boolean> {
+    if (!offer?.length || ctx.tools.groupMode) return false;
+    if (isNegative(text)) {
+      ctx.say("Okay, I left it in the cart. I won't place the order while it's there.");
+      return true;
+    }
+    if (!isAffirmative(text)) return false;
+    const cart = await this.services.cart.view(ctx.user);
+    const removed: string[] = [];
+    for (const item of cart.items.filter((i) => offer.includes(i.dish_id))) {
+      const res = await ctx.tools.call('update_cart_item', { dish_id: item.dish_id, quantity: 0 });
+      if (res.ok) removed.push(item.name);
+    }
+    ctx.emit({ type: 'guardrail', rule: 'unsafe_removed', message: `The user said yes: removed ${removed.join(', ') || 'nothing'} from the cart.` });
+    const now = await this.services.cart.view(ctx.user);
+    ctx.say(
+      `${removed.length ? `Removed **${removed.join('**, **')}**.` : 'Those dishes are no longer in your cart.'} ` +
+        (now.items.length ? `🛒 In your cart: ${now.items.map((i) => `${i.quantity}× ${i.name}`).join(', ')}, **${rupees(now.total)}**. Nothing is ordered.` : 'Your cart is empty now. What would you like instead?'),
+    );
+    return true;
+  }
+
+  /** The dish the message asks about, by name, on the restaurant it names (else the cart's restaurant). */
+  private askedDish(ctx: AgentContext, text: string): Dish | null {
+    const p = parseRequest(leadingYesNo(text)?.rest ?? text);
+    const q = normalize(p.dishQuery ?? '');
+    if (!q) return null;
+    const r = p.restaurantName ? this.services.catalog.findRestaurant(p.restaurantName, ctx.user.city) : null;
+    const rid = r?.id ?? ctx.cartRestaurantId;
+    if (!rid) return null;
+    const menu = this.services.catalog.menuOf(rid);
+    const toks = q.split(' ');
+    const exact = menu.find((d) => normalize(d.name) === q);
+    if (exact) return exact;
+    const all = menu.filter((d) => toks.every((t) => normalize(d.name).split(' ').includes(t))).sort((a, b) => a.name.length - b.name.length);
+    return all[0] ?? null;
+  }
+
+  /**
+   * The reply refuses a dish for diet or allergy reasons. That stands only if the code's check (run here,
+   * on the current rules) refuses it too, and with the check's reason. A dish the check allows is looked
+   * up and added if the user asked to add it (through add_to_cart, so the server checks it again).
+   */
+  private async guardRefusal(ctx: AgentContext, text: string): Promise<boolean> {
+    if (ctx.tools.groupMode) return false;
+    const sentences = ctx.said().split(/(?<=[.!?])\s+|\n+/).filter((s) => REFUSE_WORD.test(s) && RULE_WORD.test(s));
+    if (!sentences.length) return false;
+    const rules = await this.services.cart.rules(ctx.user);
+    const cands = new Map<string, Dish>();
+    const asked = this.askedDish(ctx, text);
+    if (asked) cands.set(asked.id, asked);
+    for (const s of sentences) {
+      for (const m of s.matchAll(/\*\*([^*\n]{3,60}?)\*\*/g)) {
+        const hit = this.services.catalog.lookupMention(m[1]!.replace(/^\d+\s*[×x]\s*/i, '').trim(), ctx.user, { diet: 'nonveg', allergens: [] } as any);
+        if (hit.dish) cands.set(hit.dish.id, hit.dish);
+      }
+    }
+    const cart = await this.services.cart.view(ctx.user);
+    const fixes: string[] = [];
+    const lines: string[] = [];
+    let toAdd: Dish | null = null;
+    for (const d of cands.values()) {
+      const base = baseDishName(d.name).toLowerCase();
+      const about = sentences.filter((s) => s.toLowerCase().includes(base));
+      if (!about.length || cart.items.some((i) => i.dish_id === d.id)) continue; // not the dish refused, or it's in the cart
+      const v = checkDish(d, rules);
+      if (v.allowed) {
+        fixes.push(`${d.name} was refused, but the check allows it (${Genie.rulesText(rules)})`);
+        const vegDairy = rules.diet === 'veg' && /\b(dairy|paneer|milk|ghee|butter|cream)\b/i.test(about.join(' ')) ? ' A vegetarian diet allows dairy.' : '';
+        lines.push(`I checked: **${d.name}** fits your rules (${Genie.rulesText(rules)}).${vegDairy}`);
+        if (asked?.id === d.id && asksToAdd(text)) toAdd = d;
+        else lines.push(`Want me to add it?`);
+        continue;
+      }
+      const wrong = wrongReasons(about.join(' '), v.violations);
+      if (!wrong.length) continue; // refused for the right reason
+      fixes.push(`${d.name}: the reply's reason (${wrong.join(', ')}) isn't the check's`);
+      lines.push(`**${d.name}** isn't allowed for this order: ${v.violations.map((x) => x.message).join('; ')}.`);
+    }
+    if (!fixes.length) return false;
+    ctx.emit({ type: 'guardrail', rule: 'refusal_checked', message: `Reply replaced: ${fixes.join('; ')}.` });
+    ctx.replaceReply(lines.join(' '));
+    if (toAdd) {
+      const qty = parseRequest(leadingYesNo(text)?.rest ?? text).quantity ?? 1;
+      const r = this.services.catalog.restaurant(toAdd.restaurant_id);
+      const res = await ctx.tools.call('add_to_cart', { dish_id: toAdd.id, quantity: qty });
+      if (res.ok) ctx.say(` Added **${qty}× ${toAdd.name}** from **${r.name}** (${rupees(toAdd.price * qty)}).`);
+      else if (res.error?.code !== 'CART_DIFFERENT_RESTAURANT') ctx.say(` I couldn't add it: ${res.error?.message}`);
+      // A cart from another restaurant: the new-cart question (or "kept your cart") follows from code.
+    }
+    return true;
+  }
+
   /** LLM planner: an add the server refused because the cart holds another restaurant becomes a question to the user. */
   private async offerNewCart(ctx: AgentContext, events: GenieEvent[], opts: { replaceFrom: string | null; keepCart: boolean }): Promise<void> {
     if (ctx.tools.groupMode || ctx.state.newCartOffer) return;
@@ -742,6 +854,7 @@ export class Genie {
     if (r.profile_kept.diet && !r.diet_cleared) lines.push(`Your profile is set to ${r.profile_kept.diet === 'veg' ? 'vegetarian' : r.profile_kept.diet}, so I'll keep to it: I can't switch profile settings off from chat. You can change it in Profile.`);
     if (!lines.length) return;
     ctx.emit({ type: 'guardrail', rule: r.removed_allergens.length || r.diet_cleared ? 'chat_rule_removed' : 'profile_rule_kept', message: lines.join(' ') });
+    if ((r.removed_allergens.length || r.diet_cleared) && !ctx.tools.groupMode) ctx.emit({ type: 'cart', cart: await this.services.cart.view(ctx.user) });
     ctx.say(lines.join(' ') + '\n\n');
   }
 
@@ -782,7 +895,14 @@ export class Genie {
     const unsafe = await this.services.cart.unsafeItems(ctx.user);
     const unexplained = unsafe.filter((u) => !explained(u.name));
     if (unexplained.length) {
-      notes.push(`Not safe for this order: ${unexplained.map((u) => `${u.name} (${u.reasons.map((r) => r.replace(`${u.name} `, '')).join('; ')})`).join(', ')}. I won't place the order while ${unexplained.length > 1 ? 'they are' : 'it is'} in the cart: say "remove it" or tell me what to swap it for.`);
+      const them = unexplained.length > 1 ? 'them' : 'it';
+      // "Want me to remove it?" is answered by a plain yes next turn, unless another question is open.
+      const offer = !ctx.state.newCartOffer && !ctx.state.pending;
+      if (offer) ctx.state.removeOffer = unexplained.map((u) => u.dish_id);
+      notes.push(
+        `Not safe for this order: ${unexplained.map((u) => `${u.name} (${u.reasons.map((r) => r.replace(`${u.name} `, '')).join('; ')})`).join(', ')}. I won't place the order while ${unexplained.length > 1 ? 'they are' : 'it is'} in the cart. ` +
+          (offer ? `Want me to remove ${them}? Reply **yes** to remove ${them}, or tell me what to swap ${them} for.` : `Say "remove ${baseDishName(unexplained[0]!.name)}" to take ${them} out, or tell me what to swap ${them} for.`),
+      );
     }
     if (!notes.length) return;
     ctx.emit({ type: 'guardrail', rule: 'cart_safety', message: notes.join(' ') });
@@ -1177,6 +1297,33 @@ const CLAIMS_MISSING =
 const DISH_FILLER = /\b(options?|dish(?:es)?|choices?|items?|something|some|any|please|preview|cart|menu|available)\b/g;
 
 /** Words that show a reply is refusing or warning about a dish, not recommending it. */
+/** A sentence that refuses a dish... */
+const REFUSE_WORD =
+  /\b(rules? (?:it |this |that |them )?out|ruled out|not (?:allowed|suitable|safe|permitted|compatible)|isn'?t (?:allowed|suitable|safe|permitted)|aren'?t (?:allowed|suitable|safe)|can'?t (?:add|have|order|eat)|cannot (?:add|have|order|eat)|won'?t (?:add|be able)|unable to add|unsafe|against your|conflicts? with|doesn'?t (?:fit|suit|allow)|does not (?:fit|suit|allow)|excluded|not (?:able|possible) to add)\b/i;
+/** ...for a diet or allergy reason. */
+const RULE_WORD = /\b(dairy|milk|paneer|ghee|butter|cream|gluten|wheat|peanuts?|nuts?|tree nuts?|eggs?|soy|shellfish|prawns?|fish|sesame|meat|chicken|mutton|non[- ]?veg\w*|onion|garlic|mushroom|vegetarian|vegan|jain|eggetarian|diet|allerg\w*|profile)\b/i;
+
+/** Reasons a refusal gives that the code's check doesn't ("vegetarian" for a no-dairy chat rule, "profile" for a chat rule). */
+function wrongReasons(sentence: string, violations: Array<{ type: string; allergen?: string; source?: string }>): string[] {
+  const s = sentence.toLowerCase();
+  const allergens = new Set(violations.filter((v) => v.type === 'allergen').map((v) => v.allergen));
+  const out: string[] = [];
+  const said: Array<[RegExp, string]> = [
+    [/\b(dairy|milk|paneer|ghee|butter|cream)\b/, 'dairy'],
+    [/\bgluten|wheat\b/, 'gluten'],
+    [/\bpeanuts?\b/, 'peanut'],
+    [/\btree nuts?\b/, 'tree_nut'],
+    [/\beggs?\b/, 'egg'],
+    [/\bsoy\b/, 'soy'],
+    [/\b(shellfish|prawns?)\b/, 'shellfish'],
+    [/\bsesame\b/, 'sesame'],
+  ];
+  for (const [re, a] of said) if (re.test(s) && /\b(contains?|has|made with|includes?|allerg\w*|no-)\b/.test(s) && !allergens.has(a) && !(a === 'egg' && violations.some((v) => v.type === 'diet'))) out.push(a.replace('_', ' '));
+  if (/\b(vegetarian|vegan|jain|eggetarian|diet)\b/.test(s) && !violations.some((v) => v.type === 'diet')) out.push('diet');
+  if (/\bprofile\b/.test(s) && !violations.some((v) => v.source === 'profile')) out.push('profile');
+  return out;
+}
+
 const REFUSING = /\b(not (suitable|safe|allowed|added)|unsafe|contains?|can'?t|cannot|couldn'?t|won'?t|conflicts?|allergic|allergy|isn'?t|avoid|excluded|blocked|hidden|removed?|replaced|swapped|instead of|restriction|rules? out|ruled out)\b/i;
 
 /** True if the last successful preview_order came after the last successful cart mutation. */

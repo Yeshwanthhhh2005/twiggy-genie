@@ -20,7 +20,7 @@ Three pieces, one Node/TypeScript service:
 ```bash
 npm install
 npm run dev            # http://localhost:3000  (embedded Postgres in ./var/pgdata, no setup)
-npm test               # 140 tests: guardrails, auth, MCP contract over HTTP, Genie conversations, group orders
+npm test               # 149 tests: guardrails, auth, MCP contract over HTTP, Genie conversations, group orders
 npm run eval           # end-to-end eval over the sample intents (see Evals)
 ```
 
